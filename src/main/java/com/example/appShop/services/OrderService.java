@@ -16,6 +16,8 @@ import com.example.appShop.security.UserPrincipal;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +37,8 @@ import java.util.Set;
  */
 @Service
 public class OrderService {
+
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private static final int MAX_PAGE_SIZE = 50;
 
@@ -99,6 +103,11 @@ public class OrderService {
         // с продажи, иначе её же купит второй покупатель. Оба действия — в одной
         // транзакции (@Transactional на методе): не было заказа — не было и списания.
         markAsSold(tShirts);
+        // Лимит применений промокода (maxUses) двигает только реальный заказ:
+        // «примерка» кода в корзине (validate) счётчик не трогает.
+        if (promoCode != null) {
+            promoCodeService.recordUsage(promoCode);
+        }
 
         return orderMapper.toDto(saved);
     }
@@ -214,6 +223,37 @@ public class OrderService {
 
         tShirtRepository.saveAll(toSave);
         return new RestoreItemsDto(orderMapper.toDto(order), restored, skipped);
+    }
+
+    /**
+     * Админ удаляет ОДНУ позицию из заказа (крестик в таблице заказов).
+     *
+     * Это не отмена заказа и не возврат товара на склад: мы убираем только строку
+     * связи order_tshirts, а саму футболку не трогаем — на неё уже может ссылаться
+     * другой заказ, и она остаётся «проданной», пока админ не вернёт её в продажу
+     * (кнопка возврата или быстрый переключатель в таблице товаров).
+     *
+     * Итоговая сумма пересчитывается автоматически: OrderMapper всегда считает
+     * TotalsDto по фактическому списку позиций заказа.
+     */
+    @Transactional
+    public OrderDto removeItem(long orderId, long tshirtId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new NotFoundException("Заказ", orderId));
+
+        List<TShirt> items = new ArrayList<>(order.getTshirts() == null ? List.<TShirt>of() : order.getTshirts());
+        TShirt removed = items.stream()
+                .filter(item -> item.getId() != null && item.getId() == tshirtId)
+                .findFirst()
+                .orElseThrow(() -> new InvalidRequestException(
+                        "В заказе #" + orderId + " нет позиции с id " + tshirtId));
+
+        items.removeIf(item -> item.getId() != null && item.getId() == tshirtId);
+        order.setTshirts(items);
+        orderRepository.save(order);
+
+        log.info("Из заказа #{} удалена позиция «{}» (id={})", orderId, removed.getName(), tshirtId);
+        return orderMapper.toDto(order);
     }
 
     @Transactional(readOnly = true)

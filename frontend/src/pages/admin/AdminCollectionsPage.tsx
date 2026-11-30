@@ -1,14 +1,16 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   adminCollections,
+  collectionProductOptions,
   createCollection,
   deleteCollection,
+  releaseCollection,
   updateCollection,
 } from '../../api/collections';
 import {toApiError, type ApiRequestError as ApiError} from '../../api/http';
 import {Spinner} from '../../components/Spinner';
 import {CollectionFormPanel} from './CollectionFormPanel';
-import type {CollectionDto, CollectionForm} from '../../types/api';
+import type {CollectionDto, CollectionForm, CollectionProductOption} from '../../types/api';
 import {shortDate} from '../../utils/format';
 
 /**
@@ -23,6 +25,14 @@ import {shortDate} from '../../utils/format';
  * Быстрый переключатель «активна» сделан через обычный PUT формы: отдельного
  * эндпоинта для активности нет, и это правильно — форма одна, правила валидации
  * в одном месте (название обязательное, цвет — HEX).
+ *
+ * Два момента, за которыми раньше приходилось «бегать»:
+ *  1) «редактировать» открывает форму НАД таблицей, и на длинном списке админ не
+ *     видел, что форма уже открыта: панель уезжает в верх экрана сама, а строка
+ *     подсвечивается, чтобы было видно, КАКУЮ полку вы правите;
+ *  2) «выпустить весь дроп в продажу» — одна кнопка на строку: сервер одним запросом
+ *     ставит всем товарам коллекции is_disabled = false и available = true
+ *     (иначе выпуск партии = 200 кликов по «вернуть в продажу» в таблице товаров).
  */
 export function AdminCollectionsPage() {
   const [collections, setCollections] = useState<CollectionDto[] | null>(null);
@@ -32,6 +42,9 @@ export function AdminCollectionsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  // список товаров для чекбоксов «что лежит в дропе»; null — ещё не приехал
+  const [products, setProducts] = useState<CollectionProductOption[] | null>(null);
+  const formRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(() => {
     return adminCollections()
@@ -41,6 +54,11 @@ export function AdminCollectionsPage() {
 
   useEffect(() => {
     void load();
+    // список товаров грузится параллельно и НЕ должен ронять страницу админа,
+    // если не ответил: форма коллекции тогда просто скажет «загружаем список…»
+    collectionProductOptions()
+      .then(setProducts)
+      .catch(() => setProducts([]));
   }, [load]);
 
   function toForm(collection: CollectionDto): CollectionForm {
@@ -61,11 +79,46 @@ export function AdminCollectionsPage() {
         : await createCollection(form);
       setFeedback(`Коллекция «${saved.name}» сохранена (товаров на полке: ${saved.productsCount})`);
       closeForm();
-      await load();
+      await Promise.all([load(), reloadProducts()]);
     } catch (err) {
       setError(toApiError(err));
     } finally {
       setSaving(false);
+    }
+  }
+
+  /**
+   * Состав полки поменялся — список «в какой полке товар сейчас» нужно обновить,
+   * иначе при следующем открытии формы чекбоксы возьмутся из устаревшего кэша.
+   */
+  function reloadProducts() {
+    return collectionProductOptions()
+      .then(setProducts)
+      .catch(() => setProducts([]));
+  }
+
+  /** «Выпустить всю коллекцию в продажу» — один запрос на весь дроп. */
+  async function handleRelease(collection: CollectionDto) {
+    if (
+      !window.confirm(
+        `Выпустить коллекцию «${collection.name}» в продажу? Все её товары (${collection.productsCount}) ` +
+          'станут видимыми в каталоге и «в наличии», включая ранее проданные и скрытые.',
+      )
+    ) {
+      return;
+    }
+    setBusyId(collection.id);
+    setError(null);
+    try {
+      const result = await releaseCollection(collection.id);
+      setFeedback(
+        `Коллекция «${result.name}» выпущена в продажу: позиций ${result.productsCount}, обновлено ${result.releasedCount}.`,
+      );
+      await Promise.all([load(), reloadProducts()]);
+    } catch (err) {
+      setError(toApiError(err));
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -117,6 +170,17 @@ export function AdminCollectionsPage() {
     setFeedback(null);
   }
 
+  /**
+   * После «редактировать» панель формы может оказаться выше таблицы (на длинном
+   * списке — за пределами экрана), и админ думает, что кнопка не работает. Поэтому
+   * при открытии панели скроллим к ней; row в таблице подсвечен как редактируемая.
+   */
+  useEffect(() => {
+    if (formOpen && formRef.current) {
+      formRef.current.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  }, [formOpen, editing]);
+
   function closeForm() {
     setEditing(null);
     setFormOpen(false);
@@ -145,13 +209,16 @@ export function AdminCollectionsPage() {
       {formOpen && (
         // key -> при переключении «новая -> правим #3» форма пересоздаётся и поля
         // берут значения нужной коллекции, а не остаются от прошлой записи
-        <CollectionFormPanel
-          key={editing ? `edit-${editing.id}` : 'create'}
-          initial={editing}
-          busy={saving}
-          onSubmit={handleSubmit}
-          onCancel={closeForm}
-        />
+        <div ref={formRef}>
+          <CollectionFormPanel
+            key={editing ? `edit-${editing.id}` : 'create'}
+            initial={editing}
+            products={products}
+            busy={saving}
+            onSubmit={handleSubmit}
+            onCancel={closeForm}
+          />
+        </div>
       )}
 
       {collections.length === 0 && <p className='empty'>Коллекций нет — создайте первую, и в каталоге появится баннер с дропами.</p>}
@@ -171,7 +238,7 @@ export function AdminCollectionsPage() {
             </thead>
             <tbody>
               {collections.map((collection) => (
-                <tr key={collection.id} className={collection.active ? '' : 'is-muted'}>
+                <tr key={collection.id} className={`${collection.active ? '' : 'is-muted'} ${editing?.id === collection.id ? 'is-editing' : ''}`}>
                   <td>
                     <span className='dot' style={{background: collection.badgeColor ?? 'var(--color-primary)'}} aria-hidden='true' />
                     <b>{collection.name}</b>
@@ -189,7 +256,16 @@ export function AdminCollectionsPage() {
                   </td>
                   <td className='table__actions'>
                     <button type='button' className='btn btn--ghost btn--small' onClick={() => openEdit(collection)}>
-                      редактировать
+                      {editing?.id === collection.id && formOpen ? 'редактируется…' : 'редактировать'}
+                    </button>
+                    <button
+                      type='button'
+                      className='btn btn--small'
+                      onClick={() => handleRelease(collection)}
+                      disabled={busyId === collection.id || collection.productsCount === 0}
+                      title='Все товары коллекции станут видны в каталоге и снова в наличии — одним запросом'
+                    >
+                      {busyId === collection.id ? 'выпускаем…' : 'выпустить всю коллекцию в продажу'}
                     </button>
                     <button
                       type='button'

@@ -35,7 +35,11 @@ public record OrderDto(
     /**
      * Позиция заказа. previewImageId добавлен ради админки: в таблице заказов нужно
      * показать мини-карточку товара с превью и ссылкой на его редактирование.
+     *
+     * available нужен таблице «Все заказы»: если все позиции отменённого заказа снова
+     * в продаже, кнопка «вернуть товары в продажу» уже не нужна — показываем плашку
+     * «Товары возвращены».
      */
-    public record Item(long id, String name, String size, Double price, Integer previewImageId) {
+    public record Item(long id, String name, String size, Double price, Integer previewImageId, boolean available) {
     }
 }

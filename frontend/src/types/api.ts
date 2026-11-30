@@ -114,6 +114,12 @@ export interface OrderItemDto {
   price: number | null;
   /** Обложка позиции: в таблице заказов админ видит мини-карточку с фото. */
   previewImageId: number | null;
+  /**
+   * Товар снова в продаже на момент ответа сервера. Нужен таблице заказов:
+   * если все позиции отменённого заказа уже «в наличии», кнопка «вернуть в продажу»
+   * не нужна — вместо неё спокойная плашка «Товары возвращены».
+   */
+  available: boolean;
 }
 
 export interface OrderDto {
@@ -159,6 +165,10 @@ export interface PromoCodeDto {
   active: boolean;
   /** null — бессрочный код. */
   expiresAt: string | null;
+  /** Лимит применений: null — код можно использовать сколько угодно раз. */
+  maxUses: number | null;
+  /** Сколько раз код уже сработал в заказах (считает сервер, не фронтенд). */
+  usedCount: number;
   createdAt: string | null;
 }
 
@@ -168,6 +178,8 @@ export interface PromoCodeForm {
   discountPercent: number | null;
   active: boolean;
   expiresAt: string | null;
+  /** Лимит применений: null/0 — без лимита (сервер хранит безлимит как null). */
+  maxUses: number | null;
 }
 
 /** Ответ проверки промокода в корзине: код + ПЕРЕСЧИТАННЫЕ сервером суммы. */
@@ -190,9 +202,18 @@ export interface CatalogQuery {
 }
 
 /** Белый список сортировки, который понимает бэкенд (см. services/TShirtSort.java). */
-export type SortKey = 'NEWEST' | 'OLDEST' | 'PRICE_ASC' | 'PRICE_DESC' | 'NAME_ASC';
+export type SortKey =
+  | 'NEWEST'
+  | 'OLDEST'
+  | 'PRICE_ASC'
+  | 'PRICE_DESC'
+  | 'NAME_ASC'
+  | 'COLLECTIONS_FIRST';
 
 export const SORT_OPTIONS: { value: SortKey; label: string }[] = [
+  // дроп — «ограниченная партия», поэтому он важнее новизны: товар из коллекции
+  // нельзя купить позже, а обычная новинка никуда не денется
+  {value: 'COLLECTIONS_FIRST', label: 'Сначала коллекции (дропы)'},
   {value: 'NEWEST', label: 'Сначала новые'},
   {value: 'OLDEST', label: 'Сначала старые'},
   {value: 'PRICE_ASC', label: 'Цена: по возрастанию'},
@@ -220,6 +241,36 @@ export interface CollectionForm {
   description: string;
   badgeColor: string;
   active: boolean;
+  /**
+   * Состав полки списком id товаров (массовое привязывание чекбоксами).
+   *  - undefined (поля нет в JSON) — «состав полки не трогали»;
+   *  - [] — «полку очистить»;
+   *  - [1,2,3] — итоговый состав: лишние отвязываются, новые привязываются.
+   */
+  productIds?: number[];
+}
+
+/**
+ * Строка чекбокс-списка «какие товары отнести в дроп»
+ * (GET /api/admin/collections/product-options).
+ */
+export interface CollectionProductOption {
+  id: number;
+  name: string;
+  size: string | null;
+  price: number | null;
+  available: boolean;
+  disabled: boolean;
+  /** Полка, к которой товар относится сейчас (null — вне коллекций). */
+  collectionId: number | null;
+}
+
+/** Ответ кнопки «выпустить всю коллекцию в продажу». */
+export interface CollectionReleaseResult {
+  collectionId: number;
+  name: string;
+  productsCount: number;
+  releasedCount: number;
 }
 
 /**

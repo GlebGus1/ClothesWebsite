@@ -7,6 +7,7 @@ import com.example.appShop.dto.UpdateOrderStatusRequest;
 import com.example.appShop.entities.Order;
 import com.example.appShop.services.OrderService;
 import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -66,6 +67,18 @@ public class AdminOrderController {
     @GetMapping("/orders/statuses")
     public List<String> statuses() {
         return Arrays.stream(Order.OrderStatus.values()).map(Enum::name).toList();
+    }
+
+    /**
+     * Удалить одну позицию из заказа (крестик в таблице заказов).
+     *
+     * Возвращаем обновлённый OrderDto, чтобы фронтенд перерисовал строку и сумму
+     * без перезагрузки страницы. Товар из каталога при этом НЕ удаляется —
+     * пропадает только связь заказа с ним.
+     */
+    @DeleteMapping("/orders/{orderId}/items/{tshirtId}")
+    public OrderDto removeItem(@PathVariable long orderId, @PathVariable long tshirtId) {
+        return orderService.removeItem(orderId, tshirtId);
     }
 
     /**

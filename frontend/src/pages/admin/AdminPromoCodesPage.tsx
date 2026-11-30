@@ -46,7 +46,11 @@ export function AdminPromoCodesPage() {
     setError(null);
     try {
       const saved = editing ? await updatePromoCode(editing.id, form) : await createPromoCode(form);
-      setFeedback(`Промокод ${saved.code} сохранён: −${saved.discountPercent}%${saved.active ? '' : ' (код выключен)'}`);
+      setFeedback(
+        `Промокод ${saved.code} сохранён: −${saved.discountPercent}%` +
+          (saved.maxUses === null ? '' : `, лимит применений: ${saved.usedCount} из ${saved.maxUses}`) +
+          (saved.active ? '' : ' (код выключен)'),
+      );
       closeForm();
       await load();
     } catch (err) {
@@ -129,13 +133,14 @@ export function AdminPromoCodesPage() {
                 <th>Код</th>
                 <th>Скидка</th>
                 <th>Срок</th>
+                <th>Использовано</th>
                 <th>Создан</th>
                 <th>Действия</th>
               </tr>
             </thead>
             <tbody>
               {codes.map((code) => (
-                <tr key={code.id}>
+                <tr key={code.id} className={isExhausted(code) ? 'is-muted' : ''}>
                   <td>
                     <b>{code.code}</b>{' '}
                     {code.active ? (
@@ -146,6 +151,25 @@ export function AdminPromoCodesPage() {
                   </td>
                   <td>−{code.discountPercent}%</td>
                   <td>{code.expiresAt ? shortDate(code.expiresAt) : 'бессрочно'}</td>
+                  <td>
+                    {/* Прогресс «выбрано из лимита»: 3 / 100. Сервер считает использования
+                        сам (PromoCode.usedCount), фронтенд только рисует цифру. */}
+                    <div className='promo-limit'>
+                      <span className='promo-limit__value'>
+                        {code.usedCount} / {code.maxUses ?? '∞'}
+                      </span>
+                      {code.maxUses !== null && code.maxUses > 0 && (
+                        <span className='promo-limit__bar' aria-hidden='true'>
+                          <span className='promo-limit__fill' style={{width: `${fillPercent(code)}%`}} />
+                        </span>
+                      )}
+                    </div>
+                    {isExhausted(code) && (
+                      <span className='badge badge--sold' title='Лимит выбран: код больше не применится ни в одном заказе'>
+                        лимит выбран
+                      </span>
+                    )}
+                  </td>
                   <td>{dateTime(code.createdAt)}</td>
                   <td className='table__actions'>
                     <button type='button' className='btn btn--ghost btn--small' onClick={() => openEdit(code)}>
@@ -163,4 +187,20 @@ export function AdminPromoCodesPage() {
       )}
     </section>
   );
+}
+
+/** Лимит применений выбран целиком — код уже не сработает (бэкенд откажет тем же текстом). */
+function isExhausted(code: PromoCodeDto): boolean {
+  return code.maxUses !== null && code.maxUses > 0 && code.usedCount >= code.maxUses;
+}
+
+/**
+ * Ширина полоски прогресса, %. Цифра может «вылезти» за лимит, если админ уменьшил
+ * maxUses уже после использований — поэтому потолок жёстко 100%.
+ */
+function fillPercent(code: PromoCodeDto): number {
+  if (code.maxUses === null || code.maxUses <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.round((code.usedCount / code.maxUses) * 100));
 }

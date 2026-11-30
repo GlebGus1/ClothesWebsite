@@ -28,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.offset;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -81,7 +82,7 @@ class PromoCodeServiceTest {
         when(promoCodeRepository.existsByCodeIgnoreCase("SALE10")).thenReturn(false);
         when(promoCodeRepository.save(any(PromoCode.class))).thenAnswer(inv -> withId(inv.getArgument(0), 11L));
 
-        var dto = service.create(new PromoCodeFormRequest(" sale10 ", 15, true, null));
+        var dto = service.create(new PromoCodeFormRequest(" sale10 ", 15, true, null, null));
 
         ArgumentCaptor<PromoCode> saved = ArgumentCaptor.forClass(PromoCode.class);
         verify(promoCodeRepository).save(saved.capture());
@@ -94,7 +95,7 @@ class PromoCodeServiceTest {
         when(promoCodeRepository.existsByCodeIgnoreCase(anyString())).thenReturn(false);
         when(promoCodeRepository.save(any(PromoCode.class))).thenAnswer(inv -> withId(inv.getArgument(0), 12L));
 
-        var dto = service.create(new PromoCodeFormRequest("", 20, true, null));
+        var dto = service.create(new PromoCodeFormRequest("", 20, true, null, null));
 
         // код без похожих друг на друга символов (O/0, I/1) и без пробелов
         assertThat(dto.code()).hasSize(8).matches("[A-HJ-NP-Z2-9]{8}");
@@ -105,7 +106,7 @@ class PromoCodeServiceTest {
         when(promoCodeRepository.existsByCodeIgnoreCase("SALE10")).thenReturn(true);
 
         assertThatExceptionOfType(ConflictException.class)
-                .isThrownBy(() -> service.create(new PromoCodeFormRequest("SALE10", 10, true, null)));
+                .isThrownBy(() -> service.create(new PromoCodeFormRequest("SALE10", 10, true, null, null)));
         verify(promoCodeRepository, never()).save(any(PromoCode.class));
     }
 
@@ -115,7 +116,7 @@ class PromoCodeServiceTest {
         when(promoCodeRepository.findById(1L)).thenReturn(Optional.of(existing));
         when(promoCodeRepository.save(any(PromoCode.class))).thenAnswer(inv -> withId(inv.getArgument(0), 1L));
 
-        var dto = service.update(1L, new PromoCodeFormRequest(null, 30, true, null));
+        var dto = service.update(1L, new PromoCodeFormRequest(null, 30, true, null, null));
 
         assertThat(dto.code()).isEqualTo("SALE10");
         assertThat(dto.discountPercent()).isEqualTo(30);
@@ -126,7 +127,7 @@ class PromoCodeServiceTest {
         when(promoCodeRepository.findById(404L)).thenReturn(Optional.empty());
 
         assertThatExceptionOfType(NotFoundException.class)
-                .isThrownBy(() -> service.update(404L, new PromoCodeFormRequest("X", 10, true, null)));
+                .isThrownBy(() -> service.update(404L, new PromoCodeFormRequest("X", 10, true, null, null)));
     }
 
     @Test
@@ -198,5 +199,109 @@ class PromoCodeServiceTest {
         when(promoCodeRepository.findFirstByCodeIgnoreCase("SALE10")).thenReturn(Optional.of(active));
 
         assertThat(service.resolveOrNull("sale10")).isSameAs(active);
+    }
+
+    // ─── лимит применений (maxUses / usedCount) ───────────────────────────────
+
+    private static PromoCode limited(String value, int maxUses, int usedCount) {
+        PromoCode promoCode = code(value, 10, true, null);
+        promoCode.setMaxUses(maxUses);
+        promoCode.setUsedCount(usedCount);
+        return promoCode;
+    }
+
+    @Test
+    void exhaustedUseLimitStopsValidationWithUnderstandableMessage() {
+        when(promoCodeRepository.findFirstByCodeIgnoreCase("HUNDRED"))
+                .thenReturn(Optional.of(limited("HUNDRED", 100, 100)));
+
+        assertThatExceptionOfType(InvalidRequestException.class)
+                .isThrownBy(() -> service.validate(new PromoValidationRequest("HUNDRED", List.of(1L))))
+                .withMessage("Лимит использований промокода исчерпан, он больше не действителен");
+    }
+
+    @Test
+    void exhaustedUseLimitStopsOrderToo() {
+        // то же правило для OrderService: в корзине код мог «позволиться» раньше,
+        // а к моменту заказа квоту уже выбрали
+        when(promoCodeRepository.findFirstByCodeIgnoreCase("HUNDRED"))
+                .thenReturn(Optional.of(limited("HUNDRED", 100, 137)));
+
+        assertThatExceptionOfType(InvalidRequestException.class)
+                .isThrownBy(() -> service.resolveOrNull("HUNDRED"))
+                .withMessageContaining("Лимит использований");
+    }
+
+    @Test
+    void codeWithRemainingQuotaIsStillAccepted() {
+        when(promoCodeRepository.findFirstByCodeIgnoreCase("NINETY")).thenReturn(Optional.of(limited("NINETY", 100, 99)));
+
+        assertThat(service.resolveOrNull("NINETY")).isNotNull();
+    }
+
+    @Test
+    void nullAndZeroLimitMeansUnlimitedCode() {
+        PromoCode unlimited = code("FOREVER", 10, true, null);
+        unlimited.setMaxUses(0);
+        unlimited.setUsedCount(5_000);
+
+        assertThat(unlimited.hasUseLimit()).isFalse();
+        assertThat(unlimited.isUsesExhausted()).isFalse();
+    }
+
+    @Test
+    void createStoresLimitAndReportsZeroUsed() {
+        when(promoCodeRepository.existsByCodeIgnoreCase("HUNDRED")).thenReturn(false);
+        when(promoCodeRepository.save(any(PromoCode.class))).thenAnswer(inv -> withId(inv.getArgument(0), 21L));
+
+        var dto = service.create(new PromoCodeFormRequest("HUNDRED", 15, true, null, 100));
+
+        ArgumentCaptor<PromoCode> saved = ArgumentCaptor.forClass(PromoCode.class);
+        verify(promoCodeRepository).save(saved.capture());
+        assertThat(saved.getValue().getMaxUses()).isEqualTo(100);
+        assertThat(dto.maxUses()).isEqualTo(100);
+        assertThat(dto.usedCount()).isZero();
+    }
+
+    @Test
+    void zeroOrEmptyLimitIsSavedAsUnlimitedNull() {
+        when(promoCodeRepository.existsByCodeIgnoreCase("FOREVER")).thenReturn(false);
+        when(promoCodeRepository.save(any(PromoCode.class))).thenAnswer(inv -> withId(inv.getArgument(0), 22L));
+
+        var dto = service.create(new PromoCodeFormRequest("FOREVER", 15, true, null, 0));
+
+        ArgumentCaptor<PromoCode> saved = ArgumentCaptor.forClass(PromoCode.class);
+        verify(promoCodeRepository).save(saved.capture());
+        assertThat(saved.getValue().getMaxUses()).as("0 = «безлимит» храним как null").isNull();
+        assertThat(dto.maxUses()).isNull();
+    }
+
+    @Test
+    void editingCodeDoesNotResetUsageCounter() {
+        PromoCode existing = limited("SALE10", 100, 40);
+        when(promoCodeRepository.findById(1L)).thenReturn(Optional.of(existing));
+        when(promoCodeRepository.save(any(PromoCode.class))).thenAnswer(inv -> withId(inv.getArgument(0), 1L));
+
+        var dto = service.update(1L, new PromoCodeFormRequest("SALE10", 25, true, null, 200));
+
+        assertThat(dto.usedCount()).as("счётчик использований админ не обнуляет").isEqualTo(40);
+        assertThat(dto.maxUses()).isEqualTo(200);
+    }
+
+    @Test
+    void recordUsageMovesCounterByAtomicUpdate() {
+        PromoCode promoCode = limited("SALE10", 100, 40);
+        promoCode.setId(7L);
+
+        service.recordUsage(promoCode);
+
+        verify(promoCodeRepository).increaseUsedCount(7L);
+    }
+
+    @Test
+    void recordUsageWithoutPromoCodeDoesNothing() {
+        service.recordUsage(null);
+
+        verify(promoCodeRepository, never()).increaseUsedCount(anyLong());
     }
 }

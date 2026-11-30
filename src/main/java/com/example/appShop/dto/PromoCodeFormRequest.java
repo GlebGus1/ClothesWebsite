@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
@@ -31,7 +32,15 @@ public record PromoCodeFormRequest(
 
         /** null — код бессрочный. Фронтенд присылает ISO-дату (new Date().toISOString()). */
         @JsonFormat(shape = JsonFormat.Shape.STRING)
-        Instant expiresAt
+        Instant expiresAt,
+
+        /**
+         * Лимит применений промокода (например, 100). null или 0 — безлимитный код.
+         * Верхняя граница не даёт опечатке превратиться в «миллион промокодов».
+         */
+        @PositiveOrZero(message = "Лимит использований не может быть отрицательным")
+        @Max(value = 1_000_000, message = "Лимит использований не больше 1 000 000")
+        Integer maxUses
 ) {
     public boolean isActive() {
         return active == null || active;
@@ -39,5 +48,10 @@ public record PromoCodeFormRequest(
 
     public String codeOrEmpty() {
         return code == null ? "" : code.trim();
+    }
+
+    /** 0 и пустое поле фронтенд присылает как «лимита нет» — приводим к null. */
+    public Integer normalizedMaxUses() {
+        return (maxUses == null || maxUses <= 0) ? null : maxUses;
     }
 }

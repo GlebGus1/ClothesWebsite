@@ -142,6 +142,16 @@ export async function deleteResource(url: string): Promise<void> {
   await http.delete(url);
 }
 
+/**
+ * DELETE, который возвращает обновлённый объект (а не пустой 204).
+ * Например, удаление позиции заказа: сервер отдаёт заказ с уже пересчитанной
+ * суммой, и таблицу можно перерисовать без повторного запроса.
+ */
+export async function deleteJson<T>(url: string): Promise<T> {
+  const response = await http.delete<T>(url);
+  return response.data;
+}
+
 /** Ссылка на картинку для <img src>. Эндпоинт публичный, токен не нужен. */
 export function imageUrl(imageId: number | null | undefined): string | undefined {
   return imageId ? `${API_BASE}/images/${imageId}` : undefined;

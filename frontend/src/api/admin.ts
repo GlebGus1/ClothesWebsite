@@ -1,4 +1,4 @@
-import {getJson, patchJson, postJson} from './http';
+import {deleteJson, getJson, patchJson, postJson} from './http';
 import type {OrderDto, OrderStatus, PageResponse, RestoreItemsResult, UserDto} from '../types/api';
 
 /** Всё в этом модуле доступно только роли ADMIN (проверяет бэкенд, см. config/SecurityConfig.java). */
@@ -27,6 +27,17 @@ export const orderStatuses = (): Promise<string[]> => getJson<string[]>('/admin/
  */
 export const restoreOrderItems = (orderId: number): Promise<RestoreItemsResult> =>
   postJson<RestoreItemsResult>(`/admin/orders/${orderId}/restore-items`);
+
+/**
+ * Удалить одну позицию из заказа (крестик в строке товара).
+ *
+ * Сервер убирает связь позиции с заказом и ПЕРЕСЧИТЫВАЕТ сумму по оставшимся
+ * позициям (сумму считается на сервере, поэтому «подкрутить» её из браузера
+ * нельзя). Сам товар при этом НЕ удаляется: он остаётся в каталоге и в других
+ * заказах — пропадает только строка из этого заказа.
+ */
+export const removeOrderItem = (orderId: number, tshirtId: number): Promise<OrderDto> =>
+  deleteJson<OrderDto>(`/admin/orders/${orderId}/items/${tshirtId}`);
 
 export const adminUsers = (): Promise<UserDto[]> => getJson<UserDto[]>('/admin/users');
 

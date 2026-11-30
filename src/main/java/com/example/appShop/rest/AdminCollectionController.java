@@ -2,6 +2,8 @@ package com.example.appShop.rest;
 
 import com.example.appShop.dto.CollectionDto;
 import com.example.appShop.dto.CollectionFormRequest;
+import com.example.appShop.dto.CollectionProductOptionDto;
+import com.example.appShop.dto.CollectionReleaseDto;
 import com.example.appShop.services.CollectionService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -40,6 +42,11 @@ public class AdminCollectionController {
         return collectionService.findAll();
     }
 
+    @GetMapping("/product-options")
+    public List<CollectionProductOptionDto> productOptions() {
+        return collectionService.productOptions();
+    }
+
     @PostMapping
     public ResponseEntity<CollectionDto> create(@Valid @RequestBody CollectionFormRequest form) {
         return ResponseEntity.status(HttpStatus.CREATED).body(collectionService.create(form));
@@ -54,5 +61,17 @@ public class AdminCollectionController {
     public ResponseEntity<Void> delete(@PathVariable long id) {
         collectionService.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * «Выпустить всю коллекцию (дроп) в продажу» — одним запросом переводит все
+     * товары коллекции в is_disabled = false и available = true.
+     *
+     * POST, а не PUT/PATCH: это не идемпотентная правка полей, а команда «поднять
+     * полку с прилавка», и она всегда выполнялась осознанно (кнопка + подтверждение).
+     */
+    @PostMapping("/{id}/release")
+    public CollectionReleaseDto release(@PathVariable long id) {
+        return collectionService.releaseAllToSale(id);
     }
 }

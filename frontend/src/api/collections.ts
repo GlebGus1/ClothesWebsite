@@ -1,5 +1,5 @@
-import {getJson, postJson, putJson, deleteResource} from './http';
-import type {CollectionDto, CollectionForm} from '../types/api';
+import {deleteResource, getJson, postJson, putJson} from './http';
+import type {CollectionDto, CollectionForm, CollectionProductOption, CollectionReleaseResult} from '../types/api';
 
 /**
  * Публичный список коллекций (дропов) для баннера и чипсов над каталогом.
@@ -24,3 +24,18 @@ export const updateCollection = (id: number, form: CollectionForm): Promise<Coll
  * и для истории продаж.
  */
 export const deleteCollection = (id: number): Promise<void> => deleteResource(`/admin/collections/${id}`);
+
+/**
+ * Товары для чекбокс-списка в форме коллекции: id, подпись и «в какой полке сейчас».
+ * Один запрос вместо обхода /api/admin/tshirts по страницам (там pageSize ограничен 50).
+ */
+export const collectionProductOptions = (): Promise<CollectionProductOption[]> =>
+  getJson<CollectionProductOption[]>('/admin/collections/product-options');
+
+/**
+ * «Выпустить всю коллекцию (дроп) в продажу»: сервер одним запросом ставит всем
+ * товарам полки is_disabled = false и available = true. Отдельная команда, а не
+ * правка формы, — чтобы одним нажатием не «снимать» случайно остальные поля.
+ */
+export const releaseCollection = (id: number): Promise<CollectionReleaseResult> =>
+  postJson<CollectionReleaseResult>(`/admin/collections/${id}/release`);

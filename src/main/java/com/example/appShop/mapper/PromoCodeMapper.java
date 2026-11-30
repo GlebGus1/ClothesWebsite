@@ -15,6 +15,8 @@ public class PromoCodeMapper {
                 promoCode.getDiscountPercent(),
                 promoCode.isActive(),
                 promoCode.getExpiresAt(),
+                promoCode.getMaxUses(),
+                promoCode.getUsedCount(),
                 promoCode.getCreatedAt());
     }
 }

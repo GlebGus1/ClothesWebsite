@@ -46,5 +46,18 @@ public interface TShirtRepository extends JpaRepository<TShirt, Long>, JpaSpecif
     @Query("select count(t) from TShirt t where t.collection.id = :collectionId")
     long countOfCollection(@Param("collectionId") long collectionId);
 
+    /** Товары конкретной коллекции (включая снятые с продажи) — для массового привязывания. */
+    @Query("select t from TShirt t where t.collection.id = :collectionId")
+    List<TShirt> findByCollectionId(@Param("collectionId") long collectionId);
+
+    /**
+     * «Выпустить всю коллекцию в продажу» одним запросом: и is_disabled, и available
+     * правятся одним UPDATE, поэтому дроп нельзя «поймать» в момент, когда часть вещей
+     * уже видна в каталоге, а часть ещё нет.
+     */
+    @Modifying
+    @Query("update TShirt t set t.isDisabled = false, t.available = true where t.collection.id = :collectionId")
+    int releaseCollection(@Param("collectionId") long collectionId);
+
     long countByIsDisabledFalse();
 }

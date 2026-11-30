@@ -8,6 +8,7 @@ import com.example.appShop.entities.User;
 import com.example.appShop.repositories.projection.FavoriteCountRow;
 import com.example.appShop.repositories.projection.OrderLineRow;
 import com.example.appShop.repositories.projection.TshirtOrderRow;
+import com.example.appShop.services.TShirtSort;
 import com.example.appShop.specification.TShirtSpecifications;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,7 +21,10 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -219,6 +223,57 @@ class RepositoryQueryTest {
             assertThat(row.getCollectionId()).isNotNull();
             assertThat(row.getProductsCount()).isPositive();
         });
+    }
+
+    @Test
+    void storefrontCountIgnoresSoldOutAndHiddenProducts() {
+        // Summer M в наличии, Summer L уже продан, Hidden M снят с продажи → витрина видит 1
+        Map<Long, Long> counts = new HashMap<>();
+        for (CollectionRepository.CollectionProductsRow row : collectionRepository.countStorefrontProducts()) {
+            counts.put(row.getCollectionId(), row.getProductsCount());
+        }
+
+        assertThat(counts).containsEntry(summer.getId(), 1L);
+        assertThat(counts).containsEntry(autumn.getId(), 1L);
+    }
+
+    @Test
+    void dropProductsComeFirstAndAreSortedByFreshnessInsideTheDrop() {
+        // даты ставим вручную, чтобы порядок «внутри дропа» был предсказуемым
+        summerM.setDateOfCreated(LocalDateTime.of(2026, 1, 10, 12, 0));
+        summerL.setDateOfCreated(LocalDateTime.of(2026, 1, 20, 12, 0));
+        autumnM.setDateOfCreated(LocalDateTime.of(2026, 2, 1, 12, 0));
+        hiddenM.setDateOfCreated(LocalDateTime.of(2026, 3, 1, 12, 0));
+        tShirtRepository.saveAll(List.of(summerM, summerL, autumnM, hiddenM));
+        entityManager.flush();
+        entityManager.clear();
+
+        // sort=COLLECTIONS_FIRST: полки «сверху вниз» (осенняя дроп новее летнего),
+        // внутри полки — свежая позиция первой, а товары без полки — в самом конце
+        List<TShirt> ordered = tShirtRepository.findAll(
+                TShirtSpecifications.byFilters(null, null, null, true),
+                PageRequest.of(0, 50, TShirtSort.COLLECTIONS_FIRST.toSort())).getContent();
+
+        assertThat(namesOf(ordered)).containsExactly("Autumn M", "Summer L", "Summer M", "Hidden M");
+    }
+
+    @Test
+    void releaseBringsWholeDropToSaleInOneUpdate() {
+        // Summer M в наличии, Summer L продан: «выпустить дроп» обязан вернуть в продажу
+        // обе позиции полки, включая ту, что уже уехала из каталога
+        assertThat(tShirtRepository.findByCollectionId(summer.getId()))
+                .extracting(TShirt::getName).containsExactlyInAnyOrder("Summer M", "Summer L");
+
+        assertThat(tShirtRepository.releaseCollection(summer.getId())).isEqualTo(2);
+        entityManager.flush();
+        entityManager.clear();
+
+        assertThat(tShirtRepository.findById(summerL.getId()).orElseThrow().isAvailable()).isTrue();
+        assertThat(tShirtRepository.findById(summerL.getId()).orElseThrow().isDisabled()).isFalse();
+        assertThat(tShirtRepository.findById(summerM.getId()).orElseThrow().isAvailable()).isTrue();
+
+        // товары ВНЕ полки запрос не задевает: Hidden M снят с продажи другой операцией
+        assertThat(tShirtRepository.findById(hiddenM.getId()).orElseThrow().isDisabled()).isTrue();
     }
 
     @Test

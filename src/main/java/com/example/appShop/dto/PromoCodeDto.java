@@ -9,6 +9,10 @@ public record PromoCodeDto(
         int discountPercent,
         boolean active,
         Instant expiresAt,
+        /** Лимит применений кода. null — безлимитный промокод. */
+        Integer maxUses,
+        /** Сколько раз код уже применили в заказах (приоритет для «3 / 100» в админке). */
+        int usedCount,
         Instant createdAt
 ) {
 }

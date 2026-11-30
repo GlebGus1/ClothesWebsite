@@ -4,6 +4,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+import java.util.List;
+
 /**
  * Форма создания/правки коллекции в админке.
  *
@@ -23,10 +25,27 @@ public record CollectionFormRequest(
         @Pattern(regexp = "^#?[0-9a-fA-F]{6}$", message = "Цвет бейджа должен быть в формате #RRGGBB")
         String badgeColor,
 
-        Boolean active
+        Boolean active,
+
+        /**
+         * Товары, которые должны быть в этой коллекции (дропе).
+         *
+         * Семантика сознательная: список — это ПЕРЕЧИСЛЕНИЕ состава полки,
+         * а не «добавить ещё». Отмеченные чекбоксами товары привязываются,
+         * снятые с отметки — отвязываются (становятся «вне коллекции»).
+         *
+         * null означает «админ не трогал состав» — так старая форма и любые
+         * сторонние клиенты не затирают полку до пустой.
+         */
+        List<Long> productIds
 ) {
     public boolean isActiveOrDefault() {
         return active == null || active;
+    }
+
+    /** null — состав не меняем; пустой список — очищаем состав коллекции. */
+    public boolean touchesProducts() {
+        return productIds != null;
     }
 
     /** Приводим цвет к каноничному виду "#RRGGBB" (upper), пустое значение = null. */

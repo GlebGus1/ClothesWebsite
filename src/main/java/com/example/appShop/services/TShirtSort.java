@@ -5,26 +5,38 @@ import org.springframework.data.domain.Sort;
 /**
  * Разрешённые варианты сортировки каталога. Клиент отправляет короткую строку
  * (sort=price_desc), а мы сами решаем, какое поле реально можно сортировать —
- * так нельзя «проткнуть» сортировку по произвольному колонке.
+ * так нельзя «проткнуть» сортировку по произвольной колонке.
+ *
+ * Вариант COLLECTIONS_FIRST решает задачу «дроп важнее новинки»: товары с привязанной
+ * коллекцией идут первыми (сортировка по collection.id DESC — NULL в MySQL и H2
+ * считаются наименьшим значением, поэтому товары «без полки» оказываются в хвосте),
+ * а внутри одной полки — свежие позиции. Так покупателю не нужно листать каталог,
+ * чтобы увидеть новый дроп.
  */
 public enum TShirtSort {
 
-    NEWEST("dateOfCreated", Sort.Direction.DESC),
-    OLDEST("dateOfCreated", Sort.Direction.ASC),
-    PRICE_ASC("price", Sort.Direction.ASC),
-    PRICE_DESC("price", Sort.Direction.DESC),
-    NAME_ASC("name", Sort.Direction.ASC);
+    NEWEST(Sort.by(Sort.Direction.DESC, "dateOfCreated")),
+    OLDEST(Sort.by(Sort.Direction.ASC, "dateOfCreated")),
+    PRICE_ASC(Sort.by(Sort.Direction.ASC, "price")),
+    PRICE_DESC(Sort.by(Sort.Direction.DESC, "price")),
+    NAME_ASC(Sort.by(Sort.Direction.ASC, "name")),
 
-    private final String property;
-    private final Sort.Direction direction;
+    /** Сначала товары дропов (по самой свежей полке), внутри дропа — новые.
+     * nullsLast() страхует порядок «пустых полок»: MySQL не умеет NULLS LAST синтаксисом,
+     * и Hibernate сам подставит CASE-выражение, чтобы товары без коллекции всегда
+     * оставались в конце списка. */
+    COLLECTIONS_FIRST(Sort.by(
+            Sort.Order.desc("collection.id").nullsLast(),
+            Sort.Order.desc("dateOfCreated")));
 
-    TShirtSort(String property, Sort.Direction direction) {
-        this.property = property;
-        this.direction = direction;
+    private final Sort sort;
+
+    TShirtSort(Sort sort) {
+        this.sort = sort;
     }
 
     public Sort toSort() {
-        return Sort.by(direction, property);
+        return sort;
     }
 
     public static TShirtSort from(String raw) {

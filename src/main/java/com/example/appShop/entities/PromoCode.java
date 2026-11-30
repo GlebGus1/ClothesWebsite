@@ -18,7 +18,9 @@ import java.time.Instant;
  *  - code           — уникальный код в верхнем регистре (его вводит покупатель);
  *  - discountPercent — целое от 1 до 99 (проверка и в БД, и в DTO-валидации);
  *  - active         — «выключенный» код не принимается, но остаётся в истории заказов;
- *  - expiresAt      — null = бессрочный; иначе код действует до этой даты.
+ *  - expiresAt      — null = бессрочный; иначе код действует до этой даты;
+ *  - maxUses        — сколько раз код можно применить всего (null/0 = безлимит);
+ *  - usedCount      — сколько раз код уже применили в заказах.
  */
 @Entity
 @Table(name = "promo_codes")
@@ -40,6 +42,17 @@ public class PromoCode {
     @Column(name = "expires_at")
     private Instant expiresAt;
 
+    /**
+     * Лимит применений кода (например, 100 штук). null или 0 = безлимитный промокод.
+     * nullable = false у used_count + columnDefinition: у старых строк в БД должен
+     * появиться 0, а не NULL, иначе сравнение «usedCount >= maxUses» ломается на null.
+     */
+    @Column(name = "max_uses")
+    private Integer maxUses;
+
+    @Column(name = "used_count", nullable = false, columnDefinition = "integer default 0")
+    private Integer usedCount = 0;
+
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
 
@@ -48,6 +61,24 @@ public class PromoCode {
         if (createdAt == null) {
             createdAt = Instant.now();
         }
+        if (usedCount == null) {
+            usedCount = 0;
+        }
+    }
+
+    /** true, когда у кода задан лимит применений (null и 0 — «лимита нет»). */
+    public boolean hasUseLimit() {
+        return maxUses != null && maxUses > 0;
+    }
+
+    /** Лимит исчерпан: код больше нельзя применить к новому заказу. */
+    public boolean isUsesExhausted() {
+        return hasUseLimit() && getUsedCount() >= maxUses;
+    }
+
+    /** Сколько применений осталось (null — лимита нет вовсе). */
+    public Integer usesLeftOrNull() {
+        return hasUseLimit() ? Math.max(maxUses - getUsedCount(), 0) : null;
     }
 
     /** Код не принимает просроченный код, даже если админ забыл его выключить. */
@@ -97,6 +128,22 @@ public class PromoCode {
 
     public void setExpiresAt(Instant expiresAt) {
         this.expiresAt = expiresAt;
+    }
+
+    public Integer getMaxUses() {
+        return maxUses;
+    }
+
+    public void setMaxUses(Integer maxUses) {
+        this.maxUses = maxUses;
+    }
+
+    public int getUsedCount() {
+        return usedCount == null ? 0 : usedCount;
+    }
+
+    public void setUsedCount(Integer usedCount) {
+        this.usedCount = usedCount;
     }
 
     public Instant getCreatedAt() {

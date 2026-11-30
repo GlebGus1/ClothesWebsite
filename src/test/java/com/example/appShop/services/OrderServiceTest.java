@@ -24,6 +24,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -143,6 +145,22 @@ class OrderServiceTest {
 
         // корзина — множество: один и тот же товар не превращается в три позиции
         verify(tShirtRepository).findAllById(new LinkedHashSet<>(List.of(1L)));
+    }
+
+    @Test
+    void orderItemCarriesAvailabilityForAdminBadge() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 79L));
+
+        OrderDto dto = orderService.create(cart(List.of(1L)), buyer());
+
+        // свежий заказ: позиция уже снята с продажи, и OrderDto честно это показывает
+        // (по этому флагу админка решает, нужна ли ещё кнопка «вернуть товары в продажу»)
+        assertThat(dto.items()).singleElement().satisfies(item -> {
+            assertThat(item.available()).isFalse();
+            assertThat(item.name()).isEqualTo("Футболка 1");
+        });
     }
 
     @Test
@@ -396,6 +414,81 @@ class OrderServiceTest {
 
         orderService.getForUser(9L, admin);
         verify(orderRepository).findById(9L);
+    }
+
+    // ─── лимит промокода и удаление позиции из заказа ─────────────────────────
+
+    @Test
+    void orderCountsOnePromoCodeUse() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(promoCodeService.resolveOrNull("HUNDRED")).thenReturn(promo("HUNDRED", 10));
+        when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 95L));
+
+        orderService.create(cart(List.of(1L), "HUNDRED"), buyer());
+
+        // счётчик maxUses двигается ровно один раз за заказ и только в той же транзакции
+        verify(promoCodeService).recordUsage(any(PromoCode.class));
+    }
+
+    @Test
+    void orderWithoutPromoCodeDoesNotTouchUsageCounter() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 96L));
+
+        orderService.create(cart(List.of(1L)), buyer());
+
+        verify(promoCodeService, never()).recordUsage(any());
+    }
+
+    @Test
+    void failedOrderDoesNotConsumePromoCodeQuota() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        // товара нет в базе → заказ не создаём, квоту промокода не тратим
+        when(tShirtRepository.findAllById(any())).thenReturn(List.of());
+
+        assertThatExceptionOfType(NotFoundException.class)
+                .isThrownBy(() -> orderService.create(cart(List.of(1L), "HUNDRED"), buyer()));
+
+        verify(promoCodeService, never()).recordUsage(any());
+    }
+
+    @Test
+    void adminRemovesItemAndTotalIsRecalculated() {
+        TShirt cheap = priced(1L, 100.0);
+        TShirt expensive = priced(2L, 150.0);
+        Order order = order(9L, user(), Order.OrderStatus.PROCESSING);
+        order.setTshirts(new ArrayList<>(List.of(cheap, expensive)));
+        when(orderRepository.findById(9L)).thenReturn(Optional.of(order));
+        when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrderDto dto = orderService.removeItem(9L, 2L);
+
+        assertThat(dto.items()).extracting(OrderDto.Item::id).containsExactly(1L);
+        // сумма заказа пересчитана по оставшейся позиции: было 250, стало 100
+        assertThat(dto.total()).isEqualTo(100.0);
+        assertThat(order.getTshirts()).hasSize(1);
+        verify(tShirtRepository, never()).deleteById(anyLong());
+        verify(tShirtRepository, never()).deleteAll();
+    }
+
+    @Test
+    void removingForeignOrAlreadyRemovedItemGivesBadRequest() {
+        Order order = order(9L, user(), Order.OrderStatus.PROCESSING);
+        when(orderRepository.findById(9L)).thenReturn(Optional.of(order));
+
+        assertThatExceptionOfType(InvalidRequestException.class)
+                .isThrownBy(() -> orderService.removeItem(9L, 404L))
+                .withMessageContaining("нет позиции");
+
+        verify(orderRepository, never()).save(any());
+    }
+
+    private static TShirt priced(long id, double price) {
+        TShirt tShirt = shirt(id, true, false);
+        tShirt.setPrice(price);
+        return tShirt;
     }
 
     private static Order withId(Order order, long id) {

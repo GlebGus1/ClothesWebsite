@@ -4,12 +4,16 @@ import type {PromoCodeDto, PromoCodeForm} from '../../types/api';
 /**
  * Форма создания/правки промокода (админка).
  *
- * Компонент только собирает значения и проверяет их «на глаз» (1–99 процентов):
- * финальная валидация всё равно на бэкенде (@Min/@Max в PromoCodeFormRequest),
- * а её текст приходит в поле errors.
+ * Компонент только собирает значения и проверяет их «на глаз» (1–99 процентов,
+ * лимит 1–1 000 000): финальная валидация всё равно на бэкенде (@Min/@Max в
+ * PromoCodeFormRequest), а её текст приходит в поле errors.
  *
  * Поле «код» можно оставить пустым — тогда бэкенд сгенерирует короткий читаемый
  * код сам (без букв O/0 и I/1, чтобы код не путался при переписывании от руки).
+ *
+ * Лимит использований (maxUses) — способ запустить акцию «100 промокодов»: как только
+ * счётчик usedCount на сервере догоняет лимит, код перестаёт действовать везде, и
+ * покупатель получает понятный текст ошибки, а не «промокод не найден».
  */
 export function PromoCodeFormPanel({
   initial,
@@ -26,7 +30,12 @@ export function PromoCodeFormPanel({
   const [percent, setPercent] = useState(initial ? String(initial.discountPercent) : '');
   const [active, setActive] = useState(initial ? initial.active : true);
   const [expiresAt, setExpiresAt] = useState(toInputValue(initial?.expiresAt ?? null));
+  // пусто = «без лимита»; сервер хранит безлимит как null (0 во форме = то же самое)
+  const [maxUses, setMaxUses] = useState(initial?.maxUses == null ? '' : String(initial.maxUses));
   const [localError, setLocalError] = useState<string | null>(null);
+  // считаем один раз: нужно и при отправке, и для подсказки под полем.
+  // «пусто» и «0» значат одно и то же же — «без лимита» (см. normalizedMaxUses на бэкенде)
+  const limit = maxUses === '' || Number(maxUses) === 0 ? null : Number(maxUses);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -35,12 +44,17 @@ export function PromoCodeFormPanel({
       setLocalError('Скидка — целое число от 1 до 99 процентов');
       return;
     }
+    if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 1_000_000)) {
+      setLocalError('Лимит использований — целое число от 1 до 1 000 000 (пусто = без лимита)');
+      return;
+    }
     setLocalError(null);
     onSubmit({
       code: code.trim().toUpperCase(),
       discountPercent: value,
       active,
       expiresAt: fromInputValue(expiresAt),
+      maxUses: limit,
     });
   }
 
@@ -78,6 +92,32 @@ export function PromoCodeFormPanel({
       <label className='field'>
         <span>Срок действия (пусто — бессрочно)</span>
         <input type='datetime-local' value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
+      </label>
+
+      <label className='field'>
+        <span>Лимит использований (пусто или 0 — без лимита)</span>
+        <input
+          value={maxUses}
+          onChange={(event) => setMaxUses(event.target.value.replace(/\D/g, ''))}
+          inputMode='numeric'
+          maxLength={7}
+          placeholder='100'
+          autoComplete='off'
+        />
+        {initial && (
+          <span className='muted'>
+            уже использован: {initial.usedCount}
+            {initial.maxUses === null ? ' раз, лимита нет' : ` из ${initial.maxUses}`}
+          </span>
+        )}
+        {/* Аккуратное предупреждение, а не запрет: уменьшить лимит ниже уже
+            выбранного — легальный ход («свернуть акцию»), просто код сразу перестанет
+            применяться, и админ должен понимать это до сохранения, а не после. */}
+        {limit !== null && initial && initial.usedCount >= limit && (
+          <span className='warn-text'>
+            использований уже {initial.usedCount}: после сохранения лимита код станет недействительным.
+          </span>
+        )}
       </label>
 
       <label className='checkbox'>

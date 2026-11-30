@@ -26,8 +26,9 @@ import java.util.List;
  * Два разных сценария чтения:
  *  - admin CRUD (list/create/update/delete) — весь код любой, как его завели;
  *  - покупательская проверка (validate/resolveOrNull) — код обязан существовать,
- *    быть активным и не просроченным. Именно resolveOrNull вызывается из
- *    OrderService.create: скидку нельзя «придумать» на фронтенде, её подтверждает сервер.
+ *    быть активным, не просроченным и не исчерпавшим лимит применений. Именно
+ *    resolveOrNull вызывается из OrderService.create: скидку нельзя «придумать»
+ *    на фронтенде, её подтверждает сервер.
  */
 @Service
 public class PromoCodeService {
@@ -125,6 +126,19 @@ public class PromoCodeService {
         return requireUsable(rawCode);
     }
 
+    /**
+     * Считаем применение кода заказом. Вызывается из OrderService.create (т.е. внутри
+     * той же транзакции): не стало заказа — не стало и записи об использовании.
+     * Счётчик правим атомарным UPDATE, чтобы параллельные заказы не «съели» лимит.
+     */
+    @Transactional
+    public void recordUsage(PromoCode promoCode) {
+        if (promoCode == null) {
+            return;
+        }
+        promoCodeRepository.increaseUsedCount(promoCode.getId());
+    }
+
     private PromoCode requireUsable(String rawCode) {
         String code = normalize(rawCode);
         PromoCode promoCode = promoCodeRepository.findFirstByCodeIgnoreCase(code)
@@ -135,6 +149,12 @@ public class PromoCodeService {
         }
         if (promoCode.isExpiredAt(Instant.now())) {
             throw new InvalidRequestException("Срок действия промокода «" + promoCode.getCode() + "» истёк");
+        }
+        if (promoCode.isUsesExhausted()) {
+            // Лимит применений — отдельная причина отказа: код мог быть активным и свежим,
+            // но свою квоту (например, 100 заказов) он уже выбрал.
+            throw new InvalidRequestException(
+                    "Лимит использований промокода исчерпан, он больше не действителен");
         }
         return promoCode;
     }
@@ -153,6 +173,10 @@ public class PromoCodeService {
         promoCode.setDiscountPercent(form.discountPercent());
         promoCode.setActive(form.isActive());
         promoCode.setExpiresAt(form.expiresAt());
+        // 0 и пустое поле = «безлимит» (null в БД), чтобы админ мог снять лимит, не удаляя код
+        promoCode.setMaxUses(form.normalizedMaxUses());
+        // usedCount не трогаем: админ не может «стереть» уже использованные применения,
+        // иначе два одинаковых кода начнут конкурировать за одну квоту заново.
     }
 
     private String normalize(String code) {

@@ -1,11 +1,11 @@
 import {useCallback, useEffect, useState} from 'react';
 import {Link, useSearchParams} from 'react-router-dom';
-import {adminOrders, changeOrderStatus, orderStatuses, restoreOrderItems} from '../../api/admin';
+import {adminOrders, changeOrderStatus, orderStatuses, removeOrderItem, restoreOrderItems} from '../../api/admin';
 import {toApiError, type ApiRequestError} from '../../api/http';
 import {OrderItemsList} from '../../components/OrderItemsList';
 import {Pagination} from '../../components/Pagination';
 import {Spinner} from '../../components/Spinner';
-import type {OrderDto, OrderStatus, PageResponse} from '../../types/api';
+import type {OrderDto, OrderItemDto, OrderStatus, PageResponse} from '../../types/api';
 import {dateTime, money, statusLabel} from '../../utils/format';
 
 const FALLBACK_STATUSES = ['PROCESSING', 'IN_TRANSIT', 'DELIVERED', 'CANCELED'];
@@ -20,6 +20,14 @@ const FALLBACK_STATUSES = ['PROCESSING', 'IN_TRANSIT', 'DELIVERED', 'CANCELED'];
  *
  * Возврат в продаж — отдельная кнопка, а НЕ автоматический эффект смены статуса:
  * отмена заказа не доказывает, что вещь физически вернулась на склад.
+ *
+ * Зато если ВСЕ позиции отменённого заказа уже снова «в наличии» (Field available =
+ * true в OrderDto.Item), кнопка не нужна: она превращается в зелёную плашку
+ * «Товары возвращены» — админ сразу видит, что делать ничего не осталось.
+ *
+ * Крестик у позиции убирает из заказа только ЭТУ позицию и пересчитывает сумму
+ * (сервер считает сумму по оставшимся товарам, поэтому «подправить» её из браузера
+ * нельзя). Сам товар остаётся и в каталоге, и в других заказах.
  */
 export function AdminOrdersPage() {
   const [page, setPage] = useState<PageResponse<OrderDto> | null>(null);
@@ -112,6 +120,44 @@ export function AdminOrdersPage() {
     }
   }
 
+  /**
+   * Убрать позицию из заказа. Сумма пересчитывается на сервере и приходит в ответе,
+   * поэтому строку таблицы просто заменяем обновлённым заказом.
+   */
+  async function handleRemoveItem(orderId: number, item: OrderItemDto) {
+    if (
+      !window.confirm(
+        `Убрать «${item.name}» из заказа #${orderId}? Сумма заказа уменьшится на ${money(item.price)}. ` +
+          'Сам товар останется в каталоге и в других заказах — исчезнет только строка из этого заказа.',
+      )
+    ) {
+      return;
+    }
+    setBusyId(orderId);
+    setError(null);
+    try {
+      const updated = await removeOrderItem(orderId, item.id);
+      setPage((current) =>
+        current
+          ? {...current, content: current.content.map((row) => (row.id === orderId ? updated : row))}
+          : current,
+      );
+      setFeedback(`Заказ #${orderId}: позиция «${item.name}» убрана, сумма — ${money(updated.total)}`);
+    } catch (err) {
+      setError(toApiError(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  /**
+   * Все ли позиции заказа уже снова в продаже. Только для отменённых заказов:
+   * именно там админ жмёт «вернуть товары в продажу», и повторять операцию бессмысленно.
+   */
+  function itemsAlreadyReturned(order: OrderDto): boolean {
+    return order.status === 'CANCELED' && order.items.length > 0 && order.items.every((item) => item.available);
+  }
+
   const allStatuses = statuses.length ? statuses : FALLBACK_STATUSES;
 
   return (
@@ -170,7 +216,13 @@ export function AdminOrdersPage() {
                     </div>
                   </td>
                   <td>
-                    <OrderItemsList items={order.items} variant='admin' />
+                    <OrderItemsList
+                      items={order.items}
+                      variant='admin'
+                      // на время запроса крестики скрываем: двойной клик по одной позиции
+                      // отправил бы два DELETE, а второй уже вернул бы ошибку
+                      onRemoveItem={busyId === order.id ? undefined : (item) => handleRemoveItem(order.id, item)}
+                    />
                   </td>
                   <td>
                     {/* сумму берём из ответа сервера: в ней уже учтена скидка промокода */}
@@ -198,15 +250,22 @@ export function AdminOrdersPage() {
                   </td>
                   <td className='table__actions'>
                     {order.status === 'CANCELED' ? (
-                      <button
-                        type='button'
-                        className='btn btn--primary btn--small'
-                        onClick={() => handleRestoreItems(order.id)}
-                        disabled={busyId === order.id}
-                        title='Позиции вернутся в каталог, кроме уже проданных в других заказах'
-                      >
-                        {busyId === order.id ? 'Возвращаем…' : 'вернуть товары в продажу'}
-                      </button>
+                      itemsAlreadyReturned(order) ? (
+                        // позиция «возвращена» — это уже совершённый факт, кнопить повторно нечего
+                        <span className='badge badge--delivered' title='Все позиции заказа снова в продаже'>
+                          Товары возвращены
+                        </span>
+                      ) : (
+                        <button
+                          type='button'
+                          className='btn btn--primary btn--small'
+                          onClick={() => handleRestoreItems(order.id)}
+                          disabled={busyId === order.id}
+                          title='Позиции вернутся в каталог, кроме уже проданных в других заказах'
+                        >
+                          {busyId === order.id ? 'Возвращаем…' : 'вернуть товары в продажу'}
+                        </button>
+                      )
                     ) : (
                       <span className='muted'>—</span>
                     )}

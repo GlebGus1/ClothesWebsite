@@ -31,6 +31,18 @@ public interface CollectionRepository extends JpaRepository<Collection, Long> {
             + "where t.collection is not null group by t.collection.id")
     List<CollectionProductsRow> countProducts();
 
+    /**
+     * Сколько вещей дропа покупатель увидит в каталоге по умолчанию: не снятые с продажи
+     * и ещё не проданные (каждая вещь в единственном экземпляре).
+     *
+     * Публичный чипс «летний дроп 12» не должен обещать 12 вещей, если 9 из них уже
+     * куплены, — иначе клик по чипсу «не фильтрует строго», как кажется покупателю.
+     */
+    @Query("select t.collection.id as collectionId, count(t) as productsCount from com.example.appShop.entities.TShirt t "
+            + "where t.collection is not null and t.isDisabled = false and t.available = true "
+            + "group by t.collection.id")
+    List<CollectionProductsRow> countStorefrontProducts();
+
     interface CollectionProductsRow {
         Long getCollectionId();
 
