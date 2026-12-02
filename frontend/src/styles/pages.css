@@ -87,6 +87,39 @@
   color: var(--color-ink);
 }
 
+/*
+ * Позиция, которую нельзя купить: её купил другой покупатель, товар сняли с
+ * продажи или удалили из каталога. Корзина при этом остаётся на месте —
+ * пользователю показывают именно «виновника», а не прячут весь список.
+ */
+.cart__item.is-unavailable {
+  border-color: #fca5a5;
+  background: #fff5f5;
+}
+
+.cart__item.is-unavailable .cart__name {
+  color: #991b1b;
+  text-decoration: line-through;
+}
+
+.cart__flag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.checkout__summary li.is-unavailable {
+  color: #991b1b;
+}
+
+.checkout__summary li.is-unavailable span {
+  text-decoration: line-through;
+}
+
 .cart__total {
   display: flex;
   justify-content: space-between;

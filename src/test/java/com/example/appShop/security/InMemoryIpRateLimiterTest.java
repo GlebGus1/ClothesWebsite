@@ -17,7 +17,7 @@ class InMemoryIpRateLimiterTest {
     private static final long START_OF_MINUTE = 1_700_000_030L;
 
     private static RateLimitProperties props(int authPerMinute, int publicPerMinute) {
-        return new RateLimitProperties(true, publicPerMinute, authPerMinute, 1, 10, false);
+        return new RateLimitProperties(true, publicPerMinute, authPerMinute, 300, 1, 10, false, true);
     }
 
     private static final class FixedTimeLimiter extends InMemoryIpRateLimiter {
@@ -121,8 +121,28 @@ class InMemoryIpRateLimiterTest {
     }
 
     @Test
+    void readRequestsHaveOwnBiggerBudget() {
+        FixedTimeLimiter limiter = new FixedTimeLimiter(props(5, 80));
+
+        // 300 GET-запросов (страницы каталога + картинки) — норма для живой прокрутки витрины
+        for (int request = 1; request <= 300; request++) {
+            assertThat(limiter.checkRead("203.0.113.7").allowed())
+                    .as("чтение каталога №" + request)
+                    .isTrue();
+        }
+        assertThat(limiter.checkRead("203.0.113.7").allowed()).isFalse();
+
+        // и главная смысл разделения: чтение НЕ «съедает» лимит на изменение данных
+        for (int request = 1; request <= 80; request++) {
+            assertThat(limiter.checkPublicApi("203.0.113.7").allowed())
+                    .as("запись №" + request)
+                    .isTrue();
+        }
+    }
+
+    @Test
     void disabledLimiterLetsEverythingThrough() {
-        RateLimitProperties off = new RateLimitProperties(false, 1, 1, 1, 10, false);
+        RateLimitProperties off = new RateLimitProperties(false, 1, 1, 1, 1, 10, false, false);
         FixedTimeLimiter limiter = new FixedTimeLimiter(off);
 
         for (int request = 0; request < 50; request++) {

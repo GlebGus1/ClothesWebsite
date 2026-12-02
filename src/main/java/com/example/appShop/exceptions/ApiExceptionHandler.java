@@ -99,6 +99,17 @@ public class ApiExceptionHandler {
                 .body(ApiError.of(HttpStatus.TOO_MANY_REQUESTS, e.getMessage(), ""));
     }
 
+    /**
+     * Товар «увели» из корзины: его купили параллельно, админ снял с продажи или он удалён.
+     * Отвечаем 400 + список id: фронтенд обновляет статусы корзины и подсвечивает
+     * конкретные позиции (см. CartContext.markUnavailable + класс .cart-item--unavailable).
+     */
+    @ExceptionHandler(ProductUnavailableException.class)
+    public ResponseEntity<ApiError> handleProductUnavailable(ProductUnavailableException e) {
+        return ResponseEntity.badRequest().body(ApiError.productsUnavailable(
+                HttpStatus.BAD_REQUEST, e.getMessage(), "", e.getProductIds()));
+    }
+
     /** Нарушение уникальности/внешних ключей: например, гонка при регистрации одного e-mail. */
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiError> handleIntegrity(DataIntegrityViolationException e) {

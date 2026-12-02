@@ -40,16 +40,30 @@ function notifySessionLost(): void {
   sessionLostHandlers.forEach((handler) => handler());
 }
 
-/** Ответ с бэкенда в формате ApiError; если пришёл не JSON — message = текст ошибки. */
+/**
+ * Ответ сервера, приведённый к понятному виду.
+ *
+ * unavailableProductIds нужен корзине и оформлению заказа: когда позицию купили,
+ * пока покупатель заполнял форму, бэкенд отдаёт 400 со списком id — фронтенд
+ * подсвечивает именно эти позиции, а не всю корзину.
+ */
 export class ApiRequestError extends Error {
   readonly status: number;
   readonly fields: Record<string, string>;
+  readonly unavailableProductIds: number[];
 
-  constructor(body: ApiErrorBody | undefined, status: number, fallback: string, localFields?: Record<string, string>) {
+  constructor(
+    body: ApiErrorBody | undefined,
+    status: number,
+    fallback: string,
+    localFields?: Record<string, string>,
+    unavailableProductIds?: number[],
+  ) {
     super(body?.message ?? fallback);
     this.name = 'ApiRequestError';
     this.status = status;
     this.fields = {...(body?.fields ?? {}), ...(localFields ?? {})};
+    this.unavailableProductIds = [...(body?.unavailableProductIds ?? unavailableProductIds ?? [])];
   }
 }
 

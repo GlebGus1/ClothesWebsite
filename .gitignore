@@ -34,3 +34,9 @@ build/
 
 secrets.properties
 spring.config.additional-location=file:/resources/secrets.propertiessecrets.properties
+
+### Docker / деплой ###
+.env
+!/.env.example
+frontend/node_modules/
+frontend/dist/

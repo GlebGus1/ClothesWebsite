@@ -59,7 +59,7 @@ class EmailVerificationServiceTest {
     @Test
     void issueCodeSavesSixDigitsAndDeactivatesAccount() {
         User user = notConfirmed("new@example.com");
-        when(emailSender.send(anyString(), anyString(), anyString())).thenReturn(true);
+        when(emailSender.isSmtpConfigured()).thenReturn(true);
 
         String code = service.issueCode(user);
 
@@ -69,19 +69,22 @@ class EmailVerificationServiceTest {
         assertThat(saved.getValue().getVerificationCode()).isEqualTo(code);
         assertThat(saved.getValue().isEnabled()).isFalse();
         assertThat(saved.getValue().getVerificationCodeSentAt()).isNotNull();
+        // письмо «ушло» (фактически — поставлено в очередь фонового пула), PIN в лог не пишем
+        verify(emailSender).send(eq("new@example.com"), anyString(), contains(code));
     }
 
     @Test
     void codeGoesToLogWhenSmtpIsNotConfigured() {
         User user = notConfirmed("new@example.com");
-        when(emailSender.send(anyString(), anyString(), anyString())).thenReturn(false);
+        when(emailSender.isSmtpConfigured()).thenReturn(false);
 
         String code = service.issueCode(user);
 
-        // письмо не ушло, но код сохранён и напечатан в логе — регистрация не падает
+        // письма нет, но код сохранён и напечатан в логе — регистрация не падает:
+        // именно поэтому решение «печатать ли PIN» принимается ДО @Async-вызова
         verify(userRepository).save(user);
         assertThat(user.getVerificationCode()).isEqualTo(code);
-        verify(emailSender).send(eq("new@example.com"), anyString(), contains(code));
+        verify(emailSender, never()).send(anyString(), anyString(), anyString());
     }
 
     @Test

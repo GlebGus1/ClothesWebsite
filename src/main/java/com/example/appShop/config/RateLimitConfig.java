@@ -1,5 +1,6 @@
 package com.example.appShop.config;
 
+import com.example.appShop.security.AdminRequestDetector;
 import com.example.appShop.security.ClientIpResolver;
 import com.example.appShop.security.InMemoryIpRateLimiter;
 import com.example.appShop.security.RateLimitFilter;
@@ -29,8 +30,9 @@ public class RateLimitConfig {
     public RateLimitFilter rateLimitFilter(InMemoryIpRateLimiter rateLimiter,
                                            ClientIpResolver ipResolver,
                                            RateLimitProperties properties,
-                                           ObjectMapper objectMapper) {
-        return new RateLimitFilter(rateLimiter, ipResolver, properties, objectMapper);
+                                           ObjectMapper objectMapper,
+                                           AdminRequestDetector adminDetector) {
+        return new RateLimitFilter(rateLimiter, ipResolver, properties, objectMapper, adminDetector);
     }
 
     /** Отключаем автоматическую регистрацию фильтра в servlet-контейнере (см. javadoc класса). */

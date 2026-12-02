@@ -1,3 +1,4 @@
+import {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {imageUrl} from '../api/http';
 import {PromoCodeBox, PromoTotals} from '../components/PromoCodeBox';
@@ -14,8 +15,28 @@ import {money} from '../utils/format';
  * хранится в CartContext и переносится на страницу оформления.
  */
 export function CartPage() {
-  const {items, remove, total, count} = useCart();
+  const {items, remove, total, count, unavailableIds, refreshAvailability} = useCart();
   const promo = usePromo(items.map((item) => item.id));
+  const [checking, setChecking] = useState(false);
+  // «корзина лежала открытой»: идём на сервер за актуальным статусом позиций один раз
+  const checkedOnMount = useRef(false);
+
+  useEffect(() => {
+    if (checkedOnMount.current || count === 0) {
+      return;
+    }
+    checkedOnMount.current = true;
+    void refreshAvailability();
+  }, [count, refreshAvailability]);
+
+  async function recheck() {
+    setChecking(true);
+    try {
+      await refreshAvailability();
+    } finally {
+      setChecking(false);
+    }
+  }
 
   if (count === 0) {
     return (
@@ -32,28 +53,41 @@ export function CartPage() {
     <section className='page'>
       <h1 className='page__title'>Корзина ({count})</h1>
 
+      {unavailableIds.length > 0 && (
+        <div className='alert alert--warn' role='alert'>
+          <p className='alert__title'>
+            Товаров с этим id больше нет в продаже — их купили или сняли с продажи. Убери подсвеченные позиции, чтобы
+            оформить заказ.
+          </p>
+        </div>
+      )}
+
       <ul className='cart'>
-        {items.map((item) => (
-          <li key={item.id} className='cart__item'>
-            <Link to={`/product/${item.id}`} className='cart__media'>
-              {item.previewImageId ? (
-                <img src={imageUrl(item.previewImageId)} alt={item.name} loading='lazy' />
-              ) : (
-                <span className='card__placeholder'>нет фото</span>
-              )}
-            </Link>
-            <div className='cart__info'>
-              <Link to={`/product/${item.id}`} className='cart__name'>
-                {item.name}
+        {items.map((item) => {
+          const gone = unavailableIds.includes(item.id);
+          return (
+            <li key={item.id} className={`cart__item${gone ? ' is-unavailable' : ''}`}>
+              <Link to={`/product/${item.id}`} className='cart__media'>
+                {item.previewImageId ? (
+                  <img src={imageUrl(item.previewImageId)} alt={item.name} loading='lazy' />
+                ) : (
+                  <span className='card__placeholder'>нет фото</span>
+                )}
               </Link>
-              <span className='cart__meta'>размер: {item.size ?? '—'}</span>
-            </div>
-            <span className='cart__price'>{money(item.price)}</span>
-            <button type='button' className='btn btn--ghost btn--small' onClick={() => remove(item.id)}>
-              удалить
-            </button>
-          </li>
-        ))}
+              <div className='cart__info'>
+                <Link to={`/product/${item.id}`} className='cart__name'>
+                  {item.name}
+                </Link>
+                <span className='cart__meta'>размер: {item.size ?? '—'}</span>
+                {gone && <span className='cart__flag'>только что купили другой покупатель</span>}
+              </div>
+              <span className='cart__price'>{money(item.price)}</span>
+              <button type='button' className='btn btn--ghost btn--small' onClick={() => remove(item.id)}>
+                удалить
+              </button>
+            </li>
+          );
+        })}
       </ul>
 
       <PromoCodeBox
@@ -80,6 +114,9 @@ export function CartPage() {
         <Link to='/catalog' className='btn btn--ghost'>
           продолжить покупки
         </Link>
+        <button type='button' className='btn btn--ghost btn--small' onClick={recheck} disabled={checking}>
+          {checking ? 'проверяем наличие…' : 'проверить наличие'}
+        </button>
       </div>
     </section>
   );

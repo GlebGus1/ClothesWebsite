@@ -1,6 +1,7 @@
 package com.example.appShop.rest;
 
 import com.example.appShop.dto.PageResponse;
+import com.example.appShop.dto.ProductAvailabilityDto;
 import com.example.appShop.dto.TShirtDetailsDto;
 import com.example.appShop.dto.TShirtDto;
 import com.example.appShop.dto.TShirtFormRequest;
@@ -67,6 +68,21 @@ public class TShirtController {
     @GetMapping("/sizes")
     public List<String> sizes() {
         return tShirtService.availableSizes();
+    }
+
+    /**
+     * GET /api/tshirts/availability?ids=12,45,78 — «эти позиции корзины ещё можно купить?».
+     * В ответе — только id тех, которые купить нельзя (проданы, сняты с продажи, удалены).
+     *
+     * Путь публичный (GET открыт для всех): корзина живёт и у гостя, а сведения о наличии
+     * и так видны каждому в каталоге — секрета здесь нет.
+     *
+     * Нужен после ошибки «товар только что купил другой покупатель»: фронтенд сверяет
+     * всю корзину одним запросом и подсвечивает конкретные ушедшие позиции.
+     */
+    @GetMapping("/availability")
+    public ProductAvailabilityDto availability(@RequestParam(name = "ids", required = false) List<Long> ids) {
+        return ProductAvailabilityDto.of(ids, tShirtService.unavailableProductIds(ids));
     }
 
     /**

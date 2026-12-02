@@ -7,6 +7,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -23,14 +24,19 @@ import java.io.IOException;
  * Разные корзины (см. InMemoryIpRateLimiter.check):
  *  - /api/auth/login    -> authRequestsPerMinute (по умолчанию 5/мин на IP);
  *  - /api/auth/register -> столько же, но отдельная корзина;
+ *  - GET/HEAD к API (каталог, карточки, картинки /api/images/**) -> readRequestsPerMinute
+ *    (300/мин): страницу товара браузер тянет десятками параллельных запросов,
+ *    и прежние «80 на всё» превращали обычную прокрутку витрины в череду 429;
  *  - остальные /api/**  -> publicRequestsPerMinute (по умолчанию 80/мин на IP).
  *
- * Что НЕ лимитируем: картинки товара (их тянет <img> на каждой карточке),
- * статику SPA, /error и CORS-preflight (OPTIONS) — иначе ломалась бы обычная
- * загрузка страницы, а не только атаки.
+ * КТО ПОД ЗАЩИТУ НЕ ПОПАДАЕТ:
+ *  - авторизованный администратор (см. AdminRequestDetector): смена листает таблицы,
+ *    фильтрует заказы и правит товары сотнями запросов — «ботовые» лимиты должны
+ *    отсекать чужой трафик, а не свою работу;
+ *  - CORS-preflight (OPTIONS), статика SPA, /error, favicon.
  *
  * Зарегистрирован вручную (config/RateLimitConfig) и поставлен в цепочку Spring Security
- * перед JwtAuthenticationFilter. Аннотации @Component на нём нет намеренно, а в
+ * перед всеми остальными фильтрами. Аннотации @Component на нём нет намеренно, а в
  * RateLimitConfig его «контейнерная» регистрация отключена: иначе фильтр отрабатывал бы
  * дважды за запрос (один раз как обычный servlet-фильтр и ещё раз внутри Security).
  */
@@ -39,33 +45,40 @@ public class RateLimitFilter extends OncePerRequestFilter {
     static final String LOGIN_PATH = "/api/auth/login";
     static final String REGISTER_PATH = "/api/auth/register";
 
+    private static final String API_PREFIX = "/api/";
+
     private final InMemoryIpRateLimiter rateLimiter;
     private final ClientIpResolver ipResolver;
     private final RateLimitProperties properties;
     private final ObjectMapper objectMapper;
+    private final AdminRequestDetector adminDetector;
 
     public RateLimitFilter(InMemoryIpRateLimiter rateLimiter,
                            ClientIpResolver ipResolver,
                            RateLimitProperties properties,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           AdminRequestDetector adminDetector) {
         this.rateLimiter = rateLimiter;
         this.ipResolver = ipResolver;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.adminDetector = adminDetector;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
+        String method = request.getMethod();
         String path = request.getRequestURI();
-        if (isExempt(request.getMethod(), path)) {
+
+        if (isExempt(request, method, path)) {
             filterChain.doFilter(request, response);
             return;
         }
 
         String clientKey = ipResolver.resolve(request);
-        InMemoryIpRateLimiter.Decision decision = decide(path, clientKey);
+        InMemoryIpRateLimiter.Decision decision = decide(method, path, clientKey);
 
         if (decision.allowed()) {
             filterChain.doFilter(request, response);
@@ -75,27 +88,36 @@ public class RateLimitFilter extends OncePerRequestFilter {
         writeTooManyRequests(request, response, decision);
     }
 
-    private InMemoryIpRateLimiter.Decision decide(String path, String clientKey) {
+    /** Выбор корзины лимита: жёсткие — для входа, мягкие — для чтения витрины. */
+    private InMemoryIpRateLimiter.Decision decide(String method, String path, String clientKey) {
         if (REGISTER_PATH.equals(path)) {
             return rateLimiter.checkRegistration(clientKey);
         }
         if (LOGIN_PATH.equals(path)) {
             return rateLimiter.checkAuthEndpoint(clientKey);
         }
+        if (isReadMethod(method)) {
+            return rateLimiter.checkRead(clientKey);
+        }
         return rateLimiter.checkPublicApi(clientKey);
     }
 
-    private boolean isExempt(String method, String path) {
+    private boolean isExempt(HttpServletRequest request, String method, String path) {
         if (!properties.enabled()) {
             return true;
         }
         if ("OPTIONS".equalsIgnoreCase(method)) {
             return true; // preflight не должен «съедать» лимит
         }
-        if (path == null || !path.startsWith("/api/")) {
+        if (path == null || !path.startsWith(API_PREFIX)) {
             return true; // статика SPA, /error, favicon
         }
-        return path.startsWith("/api/images"); // картинки: их рисует браузер пачками
+        // Проверка дешёвая: HMAC-подпись токена, без обращения к БД (AdminRequestDetector).
+        return adminDetector.isAdmin(request);
+    }
+
+    private boolean isReadMethod(String method) {
+        return HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method);
     }
 
     private void writeTooManyRequests(HttpServletRequest request,

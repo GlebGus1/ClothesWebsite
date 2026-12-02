@@ -45,7 +45,8 @@ class RegistrationGuardTest {
     }
 
     private static InMemoryIpRateLimiter limiter() {
-        return new InMemoryIpRateLimiter(new RateLimitProperties(true, 80, 5, 1, 10, false));
+        // read=300 и adminExempt нас не интересуют: guard работает «суточной» корзиной регистраций
+        return new InMemoryIpRateLimiter(new RateLimitProperties(true, 80, 5, 300, 1, 10, false, false));
     }
 
     @Test

@@ -1,15 +1,19 @@
 package com.example.appShop.repositories;
 
 import com.example.appShop.entities.TShirt;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 
 @Repository
 public interface TShirtRepository extends JpaRepository<TShirt, Long>, JpaSpecificationExecutor<TShirt> {
@@ -60,4 +64,37 @@ public interface TShirtRepository extends JpaRepository<TShirt, Long>, JpaSpecif
     int releaseCollection(@Param("collectionId") long collectionId);
 
     long countByIsDisabledFalse();
+
+    /**
+     * Какие из запрошенных id можно купить прямо сейчас (товар есть, не снят с продажи,
+     * available=true). Возвращаем только id, а не сущности: проверке корзины не нужны
+     * картинки и остальные поля, а их загрузка стоила бы лишних запросов к базе.
+     */
+    @Query("select t.id from TShirt t where t.id in :ids and t.isDisabled = false and t.available = true")
+    Set<Long> findBuyableIds(@Param("ids") Collection<Long> ids);
+
+    /**
+     * Позиции заказа с блокировкой строк в базе (PESSIMISTIC_WRITE = «SELECT ... FOR UPDATE»
+     * в MySQL). Зачем это нужно именно при оформлении заказа:
+     *
+     * Футболка в магазине существует в одном экземпляре. Без блокировки две параллельные
+     * транзакции (две вкладки одного покупателя или два разных покупателя) успевают обе
+     * прочитать строку с available=true, обе оформляют заказ — и одна и та же вещь уезжает
+     * к двум людям.
+     *
+     * Как это работает простыми словами: первая транзакция блокирует прочитанные строки,
+     * вторая обязана ДОЖДАТЬСЯ её завершения (commit/rollback), и только тогда читает
+     * обновлённое значение available=false. Обмануть магазин «двойной покупкой» больше
+     * нельзя — спор разрешает не Java, а сама база данных.
+     *
+     * Порядок «order by t.id» — не для красоты: транзакции блокируют строки в одном и том
+     * же порядке, иначе два заказа с перекрывающимся набором позиций могли бы встать
+     * в тупик (deadlock: первый ждёт вторую строку, вторая ждёт первую).
+     *
+     * ВАЖНО: вызывать строго внутри транзакции (@Transactional на OrderService.create),
+     * иначе блокировка не имеет смысла — она живёт до конца транзакции.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from TShirt t where t.id in :ids order by t.id")
+    List<TShirt> findAllByIdInForUpdate(@Param("ids") Collection<Long> ids);
 }

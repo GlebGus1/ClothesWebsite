@@ -7,8 +7,10 @@ import com.example.appShop.entities.Order;
 import com.example.appShop.entities.PromoCode;
 import com.example.appShop.entities.TShirt;
 import com.example.appShop.entities.User;
+import com.example.appShop.events.NewOrderPlaced;
 import com.example.appShop.exceptions.InvalidRequestException;
 import com.example.appShop.exceptions.NotFoundException;
+import com.example.appShop.exceptions.ProductUnavailableException;
 import com.example.appShop.mapper.OrderMapper;
 import com.example.appShop.repositories.OrderRepository;
 import com.example.appShop.repositories.TShirtRepository;
@@ -20,6 +22,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -31,6 +34,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -54,6 +58,13 @@ class OrderServiceTest {
     private UserService userService;
     @Mock
     private PromoCodeService promoCodeService;
+    /**
+     * Публикатор событий нужен OrderService для уведомлений (Telegram о новом заказе).
+     * Мокаем: в юнит-тесте нет ни транзакции, ни Telegram, но мы МОЖЕМ проверить,
+     * что событие «заказ принят» опубликовано (и не опубликовано при ошибке).
+     */
+    @Mock
+    private ApplicationEventPublisher events;
 
     @InjectMocks
     private OrderService orderService;
@@ -103,7 +114,7 @@ class OrderServiceTest {
     @Test
     void orderIsBoundToUserFromToken() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(orderRepository.save(any())).thenAnswer(inv -> {
             Order order = inv.getArgument(0);
             order.setId(77L);
@@ -120,10 +131,42 @@ class OrderServiceTest {
         assertThat(dto.items()).hasSize(1);
     }
 
+    /**
+     * Событие «заказ принят» — единственная точка, из которой растёт уведомление
+     * администратору в Telegram. Проверяем, что оно публикуется ровно один раз
+     * и содержит уже сохранённый заказ (с id), а при отказе — не публикуется вовсе.
+     */
+    @Test
+    void acceptedOrderPublishesEventForNotifications() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 101L));
+
+        orderService.create(cart(List.of(1L)), buyer());
+
+        ArgumentCaptor<NewOrderPlaced> published = ArgumentCaptor.forClass(NewOrderPlaced.class);
+        verify(events).publishEvent(published.capture());
+        // в уведомлении должен быть реальный номер заказа, а не «заготовка без id»
+        assertThat(published.getValue().order().id()).isEqualTo(101L);
+        assertThat(published.getValue().order().items()).hasSize(1);
+    }
+
+    @Test
+    void rejectedOrderPublishesNoNotification() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of());
+
+        assertThatExceptionOfType(NotFoundException.class)
+                .isThrownBy(() -> orderService.create(cart(List.of(999L)), buyer()));
+
+        // заказа нет — админ не должен получить «новый заказ», которого не существует
+        verify(events, never()).publishEvent(any(Object.class));
+    }
+
     @Test
     void addressFieldsAreTrimmed() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 78L));
 
         orderService.create(cart(List.of(1L)), buyer());
@@ -138,19 +181,19 @@ class OrderServiceTest {
     @Test
     void duplicateItemsInCartAreMerged() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 78L));
 
         orderService.create(cart(List.of(1L, 1L, 1L)), buyer());
 
         // корзина — множество: один и тот же товар не превращается в три позиции
-        verify(tShirtRepository).findAllById(new LinkedHashSet<>(List.of(1L)));
+        verify(tShirtRepository).findAllByIdInForUpdate(new LinkedHashSet<>(List.of(1L)));
     }
 
     @Test
     void orderItemCarriesAvailabilityForAdminBadge() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 79L));
 
         OrderDto dto = orderService.create(cart(List.of(1L)), buyer());
@@ -166,7 +209,7 @@ class OrderServiceTest {
     @Test
     void unknownProductStopsOrder() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of());
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of());
 
         assertThatExceptionOfType(NotFoundException.class)
                 .isThrownBy(() -> orderService.create(cart(List.of(999L)), buyer()));
@@ -178,7 +221,7 @@ class OrderServiceTest {
         TShirt first = shirt(1L, true, false);
         TShirt second = shirt(2L, true, false);
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(first, second));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(first, second));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 80L));
 
         orderService.create(cart(List.of(1L, 2L)), buyer());
@@ -190,13 +233,15 @@ class OrderServiceTest {
     }
 
     @Test
-    void soldOutProductStopsOrderAndNamesIt() {
+    void soldOutProductStopsOrderWithUserFriendlyMessage() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, false, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, false, false)));
 
-        assertThatExceptionOfType(InvalidRequestException.class)
+        // «только что купил другой покупатель» — это не ошибка формы, а гонка за товар
+        // в один экземпляр: отвечаем 400 и честно говорим, о какой позиции речь
+        assertThatExceptionOfType(ProductUnavailableException.class)
                 .isThrownBy(() -> orderService.create(cart(List.of(1L)), buyer()))
-                .withMessageContaining("Футболка 1");
+                .withMessage("К сожалению, один из выбранных товаров только что купил другой покупатель");
 
         // «нет в наличии» — заказ не создаём и списывать с продажи нечего
         verify(orderRepository, never()).save(any());
@@ -204,18 +249,33 @@ class OrderServiceTest {
     }
 
     @Test
+    void unavailableProductsAreSentToFrontendAsIds() {
+        when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
+        when(tShirtRepository.findAllByIdInForUpdate(any()))
+                .thenReturn(List.of(shirt(1L, false, false), shirt(2L, true, false), shirt(3L, true, true)));
+
+        ProductUnavailableException error = catchThrowableOfType(
+                () -> orderService.create(cart(List.of(1L, 2L, 3L)), buyer()),
+                ProductUnavailableException.class);
+
+        // фронтенд подсвечивает в корзине конкретные позиции (1 — купили, 3 — сняли с продажи),
+        // поэтому id уезжают вместе с текстом ошибки
+        assertThat(error.getProductIds()).containsExactly(1L, 3L);
+    }
+
+    @Test
     void disabledProductStopsOrder() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, true)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, true)));
 
-        assertThatExceptionOfType(InvalidRequestException.class)
+        assertThatExceptionOfType(ProductUnavailableException.class)
                 .isThrownBy(() -> orderService.create(cart(List.of(1L)), buyer()));
     }
 
     @Test
     void orderKeepsPromoCodeSnapshotAndDiscount() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(promoCodeService.resolveOrNull("SALE10")).thenReturn(promo("SALE10", 10));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 90L));
 
@@ -235,7 +295,7 @@ class OrderServiceTest {
     @Test
     void orderWithoutPromoCodeHasNoDiscount() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 91L));
 
         OrderDto dto = orderService.create(cart(List.of(1L)), buyer());
@@ -250,7 +310,7 @@ class OrderServiceTest {
     @Test
     void badPromoCodeStopsOrder() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(promoCodeService.resolveOrNull("EXPIRED")).thenThrow(new InvalidRequestException("Срок действия истёк"));
 
         assertThatExceptionOfType(InvalidRequestException.class)
@@ -421,7 +481,7 @@ class OrderServiceTest {
     @Test
     void orderCountsOnePromoCodeUse() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(promoCodeService.resolveOrNull("HUNDRED")).thenReturn(promo("HUNDRED", 10));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 95L));
 
@@ -434,7 +494,7 @@ class OrderServiceTest {
     @Test
     void orderWithoutPromoCodeDoesNotTouchUsageCounter() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of(shirt(1L, true, false)));
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of(shirt(1L, true, false)));
         when(orderRepository.save(any())).thenAnswer(inv -> withId(inv.getArgument(0), 96L));
 
         orderService.create(cart(List.of(1L)), buyer());
@@ -446,7 +506,7 @@ class OrderServiceTest {
     void failedOrderDoesNotConsumePromoCodeQuota() {
         when(userService.getByEmailOrThrow("buyer@example.com")).thenReturn(user());
         // товара нет в базе → заказ не создаём, квоту промокода не тратим
-        when(tShirtRepository.findAllById(any())).thenReturn(List.of());
+        when(tShirtRepository.findAllByIdInForUpdate(any())).thenReturn(List.of());
 
         assertThatExceptionOfType(NotFoundException.class)
                 .isThrownBy(() -> orderService.create(cart(List.of(1L), "HUNDRED"), buyer()));

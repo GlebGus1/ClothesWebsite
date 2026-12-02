@@ -17,8 +17,10 @@ import java.time.Instant;
  *
  * Сценарий:
  *   1) регистрация -> аккаунт создаётся enabled=false, ему выдаётся 6-значный PIN;
- *   2) PIN уходит письмом (EmailSender). Письма ходить некуда (SMTP не настроен) ->
- *      PIN печатается в лог бэкенда строкой «PIN-код подтверждения регистрации»;
+ *   2) PIN уходит письмом (EmailSender.send помечен @Async — письмо уходит в фоновом
+ *      потоке, и регистрация не ждёт Gmail 3-5 секунд, из-за чего прокси не отдаёт 502).
+ *      Письма ходить некуда (SMTP не настроен) -> PIN печатается в лог бэкенда
+ *      строкой «PIN-код подтверждения регистрации»;
  *   3) /api/auth/verify-email сверяет код, ставит enabled=true, код стирает;
  *   4) пока enabled=false, вход невозможен: DaoAuthenticationProvider видит
  *      UserDetails.isEnabled()==false и не пропускает логин (см. UserPrincipal).
@@ -60,10 +62,15 @@ public class EmailVerificationService {
         user.setEnabled(false);
         userRepository.save(user);
 
-        boolean sent = emailSender.send(user.getEmail(),
-                "Подтверждение регистрации в ClothesShop",
-                emailText(user, code));
-        if (!sent) {
+        // Порядок важен: сначала СИНХРОННО спрашиваем «есть ли SMTP», и только потом
+        // отпускаем письмо в фоновый поток. Иначе мы не успели бы понять, что письмо
+        // не уйдёт, и пользователь остался бы без PIN-кода.
+        if (emailSender.isSmtpConfigured()) {
+            emailSender.send(user.getEmail(),
+                    "Подтверждение регистрации в ClothesShop",
+                    emailText(user, code));
+            log.debug("PIN для {} уходит письмом в фоновом потоке", user.getEmail());
+        } else {
             log.warn("PIN-код подтверждения регистрации для {} (введите его в форме «Подтверждение e-mail»): {}",
                     user.getEmail(), code);
         }

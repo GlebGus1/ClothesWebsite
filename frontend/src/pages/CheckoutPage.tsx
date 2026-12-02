@@ -1,4 +1,4 @@
-import {useState, type FormEvent} from 'react';
+import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {createOrder} from '../api/orders';
 import {ApiRequestError, toApiError, type ApiRequestError as ApiError} from '../api/http';
@@ -24,7 +24,7 @@ const FIELD_NAMES: Record<string, string> = {
  */
 export function CheckoutPage() {
   const {user} = useAuth();
-  const {items, total, clear, count} = useCart();
+  const {items, total, clear, count, remove, unavailableIds, markUnavailable, refreshAvailability} = useCart();
   const navigate = useNavigate();
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
@@ -32,10 +32,28 @@ export function CheckoutPage() {
   // применённый промокод и ПЕРЕСЧИТАННЫЕ сервером суммы (см. хук usePromo)
   const promo = usePromo(tshirtIds);
 
+  // При входе в оформление один раз сверяем корзину с базой: пока покупатель
+  // заполнял форму, часть позиций могла перестать быть доступной (её купили или
+  // сняли с продажи). Предупредить дешевле, чем гонять POST /api/orders вслепую.
+  const checkedOnMount = useRef(false);
+  useEffect(() => {
+    if (checkedOnMount.current) {
+      return;
+    }
+    checkedOnMount.current = true;
+    void refreshAvailability();
+  }, [refreshAvailability]);
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (count === 0) {
       setError(new ApiRequestError(undefined, 0, 'Корзина пуста', {tshirtIds: 'добавьте хотя бы один товар'}));
+      return;
+    }
+    if (unavailableIds.length > 0) {
+      setError(
+        new ApiRequestError(undefined, 0, 'В корзине есть позиции, которые больше нельзя купить — убери их и повтори заказ.'),
+      );
       return;
     }
 
@@ -54,10 +72,23 @@ export function CheckoutPage() {
       clear();
       navigate(`/orders/${order.id}`, {state: {created: true}});
     } catch (err) {
-      setError(toApiError(err));
+      const apiError = toApiError(err);
+      setError(apiError);
+      // Гонка двух покупателей: бэкенд заблокировал строку товара и вернул 400
+      // со списком id. Подсвечиваем их и заодно перечитываем состояние ВСЕЙ
+      // корзины — сервер знает актуальнее, чем наш localStorage.
+      if (apiError.unavailableProductIds.length > 0) {
+        markUnavailable(apiError.unavailableProductIds);
+        await refreshAvailability();
+      }
     } finally {
       setBusy(false);
     }
+  }
+
+  function dropUnavailable() {
+    unavailableIds.forEach((id) => remove(id));
+    setError(null);
   }
 
   if (count === 0) {
@@ -78,6 +109,20 @@ export function CheckoutPage() {
       <div className='checkout'>
         <form className='form' onSubmit={handleSubmit}>
           <ApiErrorBox error={error} fieldNames={FIELD_NAMES} />
+
+          {unavailableIds.length > 0 && (
+            <div className='alert alert--warn' role='status'>
+              <p className='alert__title'>
+                К сожалению, один из выбранных товаров только что купил другой покупатель. Позиции, которые больше
+                нельзя заказать, подсвечены — убери их из корзины и повтори заказ.
+              </p>
+              <div className='page__actions'>
+                <button type='button' className='btn btn--ghost btn--small' onClick={dropUnavailable}>
+                  убрать недоступные ({unavailableIds.length})
+                </button>
+              </div>
+            </div>
+          )}
 
           <label className='field'>
             <span>Имя получателя</span>
@@ -109,8 +154,9 @@ export function CheckoutPage() {
           <h2>Товары</h2>
           <ul>
             {items.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className={unavailableIds.includes(item.id) ? 'is-unavailable' : undefined}>
                 {item.name} <span>({item.size ?? '—'})</span> — {money(item.price)}
+                {unavailableIds.includes(item.id) && <em> — нет в наличии</em>}
               </li>
             ))}
           </ul>

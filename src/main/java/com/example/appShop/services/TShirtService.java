@@ -19,10 +19,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Каталог футболок: поиск с фильтрами, карточка, CRUD для админа, картинки.
@@ -187,6 +190,28 @@ public class TShirtService {
         tShirt.setPreviewImageId(Math.toIntExact(imageId));
         tShirtRepository.save(tShirt);
         return getDetailsForAdmin(tShirtId);
+    }
+
+    /**
+     * «Живы ли ещё позиции корзины»: возвращаем id товаров, которые купить нельзя
+     * (удалены/сняты с продажи или уже проданы).
+     *
+     * Зачем это фронтенду: покупатель держит корзину в localStorage и может оформить
+     * заказ через час после добавления. Если позиция «ушла», бэкенд отвечает 400 с id,
+     * а React перезапрашивает статусы всей корзины этим методом, чтобы подсветить
+     * красным именно ушедшие товары, а не всю корзину сразу.
+     *
+     * Метод только читает (readOnly=true) и намеренно БЕЗ блокировок: это справочная
+     * проверка для интерфейса, честность заказа обеспечивает блокировка в OrderService.
+     */
+    @Transactional(readOnly = true)
+    public List<Long> unavailableProductIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> requested = new LinkedHashSet<>(ids);
+        Set<Long> buyable = tShirtRepository.findBuyableIds(requested);
+        return requested.stream().filter(id -> !buyable.contains(id)).sorted().toList();
     }
 
     private TShirt getOrThrow(long id) {

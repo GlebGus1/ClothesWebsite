@@ -7,8 +7,10 @@ import com.example.appShop.entities.Order;
 import com.example.appShop.entities.PromoCode;
 import com.example.appShop.entities.TShirt;
 import com.example.appShop.entities.User;
+import com.example.appShop.events.NewOrderPlaced;
 import com.example.appShop.exceptions.InvalidRequestException;
 import com.example.appShop.exceptions.NotFoundException;
+import com.example.appShop.exceptions.ProductUnavailableException;
 import com.example.appShop.mapper.OrderMapper;
 import com.example.appShop.repositories.OrderRepository;
 import com.example.appShop.repositories.TShirtRepository;
@@ -18,6 +20,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,6 +37,11 @@ import java.util.Set;
  *
  * Важное правило магазина: каждая футболка существует в одном экземпляре, поэтому
  * оформленный заказ автоматически снимает позицию с продажи (см. create).
+ *
+ * Защита от двойной продажи — блокировка строк в MySQL
+ * (TShirtRepository.findAllByIdInForUpdate): две параллельные попытки купить одну и ту же
+ * вещь не проходят одновременно, вторая читает уже available=false и получает
+ * 400 ProductUnavailableException с id позиции, чтобы фронтенд подсветил её в корзине.
  */
 @Service
 public class OrderService {
@@ -47,17 +55,20 @@ public class OrderService {
     private final UserService userService;
     private final OrderMapper orderMapper;
     private final PromoCodeService promoCodeService;
+    private final ApplicationEventPublisher events;
 
     public OrderService(OrderRepository orderRepository,
                         TShirtRepository tShirtRepository,
                         UserService userService,
                         OrderMapper orderMapper,
-                        PromoCodeService promoCodeService) {
+                        PromoCodeService promoCodeService,
+                        ApplicationEventPublisher events) {
         this.orderRepository = orderRepository;
         this.tShirtRepository = tShirtRepository;
         this.userService = userService;
         this.orderMapper = orderMapper;
         this.promoCodeService = promoCodeService;
+        this.events = events;
     }
 
     @Transactional
@@ -65,17 +76,23 @@ public class OrderService {
         User user = userService.getByEmailOrThrow(principal.getUsername());
 
         Set<Long> requestedIds = new LinkedHashSet<>(request.tshirtIds());
-        List<TShirt> tShirts = tShirtRepository.findAllById(requestedIds);
+        // БЛОКИРУЕМ строки товаров в базе (SELECT ... FOR UPDATE): пока идёт эта транзакция,
+        // никто не может купить ту же позицию. Без блокировки две вкладки оформили бы заказ
+        // на одну и ту же футболку одновременно — это и есть «двойная покупка».
+        List<TShirt> tShirts = tShirtRepository.findAllByIdInForUpdate(requestedIds);
 
         if (tShirts.size() != requestedIds.size()) {
             throw new NotFoundException("Не все товары из корзины найдены в каталоге");
         }
-        List<String> unavailable = tShirts.stream()
+        // Позиция могла «уйти» между добавлением в корзину и оформлением: её купил другой
+        // покупатель, админ снял с продажи. Список id едет вместе с ошибкой, чтобы React
+        // обновил статусы корзины и подсветил именно эти товары (см. CartContext.markUnavailable).
+        List<Long> unavailableIds = tShirts.stream()
                 .filter(tShirt -> tShirt.isDisabled() || !tShirt.isAvailable())
-                .map(TShirt::getName)
+                .map(TShirt::getId)
                 .toList();
-        if (!unavailable.isEmpty()) {
-            throw new InvalidRequestException("Нет в продаже: " + String.join(", ", unavailable));
+        if (!unavailableIds.isEmpty()) {
+            throw new ProductUnavailableException(unavailableIds);
         }
 
         Order order = new Order();
@@ -109,7 +126,12 @@ public class OrderService {
             promoCodeService.recordUsage(promoCode);
         }
 
-        return orderMapper.toDto(saved);
+        OrderDto dto = orderMapper.toDto(saved);
+        // Уведомление админу в Telegram («новый заказ #…») отвязано от этого метода:
+        // событие дойдёт до слушателя только ПОСЛЕ commit и уйдёт в фоновый поток,
+        // поэтому покупателю не ждать ответа Telegram, а «пустых» уведомлений не будет.
+        events.publishEvent(new NewOrderPlaced(dto));
+        return dto;
     }
 
     /**
@@ -160,7 +182,7 @@ public class OrderService {
      * второй клиент, пока первый ещё думал, вернёт ли посылку.
      *
      * Поэтому возврат позиции в продаже — отдельное осознанное действие админа
-     * (see restoreItemsToSale): кнопка + подтверждение в окне.
+     * (см. restoreItemsToSale): кнопка + подтверждение в окне.
      */
     @Transactional
     public OrderDto updateStatus(long orderId, Order.OrderStatus status) {

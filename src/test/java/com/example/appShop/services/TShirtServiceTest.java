@@ -29,6 +29,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
@@ -390,6 +391,35 @@ class TShirtServiceTest {
         public long getImageId() {
             return imageId;
         }
+    }
+
+    // ─── «можно ли ещё купить позиции корзины» (нужно фронтенду после 400) ─────
+
+    @Test
+    void availabilityReturnsOnlyProductsThatCannotBeBought() {
+        when(tShirtRepository.findBuyableIds(any())).thenReturn(Set.of(2L));
+
+        List<Long> unavailable = tShirtService.unavailableProductIds(List.of(1L, 2L, 3L));
+
+        // 1 и 3 купить нельзя (купили или сняли с продажи), 2 — ещё в продаже
+        assertThat(unavailable).containsExactly(1L, 3L);
+    }
+
+    @Test
+    void emptyCartDoesNotTouchDatabase() {
+        assertThat(tShirtService.unavailableProductIds(List.of())).isEmpty();
+        assertThat(tShirtService.unavailableProductIds(null)).isEmpty();
+
+        verify(tShirtRepository, never()).findBuyableIds(any());
+    }
+
+    @Test
+    void duplicatedIdsAreCheckedOnceAndReportedOnce() {
+        when(tShirtRepository.findBuyableIds(any())).thenReturn(Set.of());
+
+        // корзина из localStorage может содержать один id дважды — дубликаты не должны
+        // превращаться в дубли в ответе (иначе фронтенд подсветит позицию два раза)
+        assertThat(tShirtService.unavailableProductIds(List.of(5L, 5L, 5L))).containsExactly(5L);
     }
 
     private static Image image(long id, TShirt tShirt) {

@@ -53,6 +53,19 @@ export interface ApiErrorBody {
   message: string;
   path: string;
   fields: Record<string, string>;
+  /**
+   * id товаров, которые «ушли» из заказа, пока он оформлялся (позицию купили
+   * или сняли с продажи). Прилетает только на 400 из-за гонки двух покупателей.
+   */
+  unavailableProductIds?: number[];
+}
+
+/** Ответ GET /api/tshirts/availability — «позиции корзины ещё можно купить?». */
+export interface ProductAvailability {
+  /** какие id проверяли (бэкенд убирает дубликаты); */
+  requested: number[];
+  /** какие id купить уже нельзя: товар купили, сняли с продажи или удалили. */
+  unavailable: number[];
 }
 
 export interface TShirtDto {

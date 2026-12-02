@@ -1,0 +1,35 @@
+# Собираем бэкенд из чистого контекста: в образ идут ТОЛЬКО pom.xml и src/.
+# Всё остальное замедляет сборку, а secrets.properties попадание в образ — это
+# прямая утечка паролей и JWT-секрета в реестр образов.
+
+# Артефакты локальной сборки (в контейнере всё собирается заново)
+target/
+*.jar
+*.class
+
+# Секреты и локальные настройки — в образ никогда
+secrets.properties
+*.local
+.env
+.env.*
+
+# Чужие части проекта и служебные каталоги
+frontend/
+_legacy_thymeleaf/
+scripts/
+node_modules/
+.git/
+.git/refs
+.idea/
+.vscode/
+*.iml
+
+# Документы и логи: не влияют на артефакт
+*.md
+*.log
+Dockerfile
+docker-compose.yml
+DEPLOY.md
+mvnw
+mvnw.cmd
+HELP.md

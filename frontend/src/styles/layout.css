@@ -337,3 +337,131 @@ a.header__name:focus-visible {
     transform: none;
   }
 }
+
+/* ─── Нижняя навигация магазина (телефоны, <768px) ──────────────────────
+ *
+ * <MobileBottomNav> отрисован всегда, но виден только на узких экранах: так
+ * активный пункт и счётчик корзины не «пересоздаются» при повороте/смене ширины.
+ * Ровно 4 пункта, корзина — отдельная плавающая кнопка над панелью.
+ */
+.mobile-nav,
+.mobile-cart {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 2px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* выше баннера согласия (z-index 20) и шапки (z-index 10) */
+    z-index: 30;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    background: var(--color-surface);
+    border-top: 1px solid var(--color-line);
+    box-shadow: 0 -6px 24px rgba(17, 17, 17, 0.07);
+  }
+
+  .mobile-nav__item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 6px 2px;
+    border-radius: 10px;
+    color: var(--color-muted);
+    font-size: 11px;
+    font-weight: 500;
+    text-decoration: none;
+    transition: color 0.15s ease, background 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .mobile-nav__item svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* зона нажатия ~48px — в неё попадаешь пальцем, не целясь */
+  .mobile-nav__item:active,
+  .mobile-nav__item:hover {
+    background: #f1f1ef;
+    color: var(--color-ink);
+  }
+
+  .mobile-nav__item.is-active {
+    color: var(--color-primary);
+    background: #f1f1ef;
+  }
+
+  /* Корзина: компактный плавающий вход, чтобы в панели осталось ровно 4 пункта.
+     На десктопе корзина по-прежнему живёт в шапке (.nav__link). */
+  .mobile-cart {
+    display: grid;
+    place-items: center;
+    position: fixed;
+    right: 16px;
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    z-index: 31;
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    background: var(--color-primary);
+    color: #fff;
+    box-shadow: 0 8px 22px rgba(17, 17, 17, 0.22);
+  }
+
+  .mobile-cart svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .mobile-cart__badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #fff;
+    color: var(--color-primary);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 18px;
+  }
+
+  /*
+   * Панель лежит НАД контентом (position: fixed), поэтому у контента и подвала
+   * увеличен нижний отступ: иначе последние карточки каталога, кнопка
+   * «оформить заказ» и итоги корзины уезжают под панель.
+   * 63px — высота панели, + плавающая корзина и запас на прокрутку.
+   */
+  .app__main {
+    padding: 16px 12px 116px;
+  }
+
+  .footer {
+    padding: 20px 16px 92px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-nav__item {
+    transition: none;
+  }
+}

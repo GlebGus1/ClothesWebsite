@@ -1,0 +1,20 @@
+# Контекст сборки фронтенда: в образ идут package*.json, конфиги, src/ и nginx.conf.
+# node_modules и dist локального компьютера в контейнере не нужны (и ломают кэш сборки).
+
+node_modules/
+dist/
+npm-debug.log*
+npm-install.log
+
+# Локальные переменные окружения разработчика — в образ нельзя
+.env
+.env.local
+.env.*.local
+
+# Служебное
+.git/
+.idea/
+.vscode/
+*.md
+Dockerfile
+.dockerignore

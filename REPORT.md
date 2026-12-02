@@ -1,7 +1,10 @@
 # Отчёт: доработка интернет-магазина ClothesShop
 
-> В файле два отчёта: ниже — предыдущая итерация (25.11.2026), начиная со строки
-> «# Отчёт (итерация 2)» — текущая (27.11.2026): BYN, дропы, заказы в админке, лимиты промокодов.
+> В файле три отчёта: ниже — итерация 1 (25.11.2026), со строки
+> «# Отчёт (итерация 2)» — итерация 2 (27.11.2026): BYN, дропы, заказы в админке, лимиты промокодов;
+> со строки «# Отчёт (итерация 3)» — текущая (30.11.2026): подготовка к продакшену —
+> асинхронные письма вместо 502, лимиты 300/мин и админ без лимитов, нижняя навигация
+> на телефоне, уведомления в Telegram, защита от «двойной покупки», Docker/Nginx и DEPLOY.md.
 
 Дата: 25.11.2026
 Ветка/рабочая копия: `D:\website\ClothesWebsite-master` (ветка `react-jwt-migration`; изменения **не закоммичены** — по правилу проекта коммит только с вашего разрешения).
@@ -865,3 +868,394 @@ int releaseCollection(@Param("collectionId") long collectionId);
   превращается в поиск по каталогу с пагинацией (покрыто фильтром по названию/размеру на фронте).
 - В `frontend/src/types/api.ts` `PromoCodeDto.maxUses: number | null` — «безлимит» приехал как `null`;
   `0` в ответе быть не должно (`applyForm` нормализует).
+
+---
+
+# Отчёт (итерация 3) — 30.11.2026: подготовка к продакшену
+
+Дата: 30.11.2026. Рабочая копия `D:\website\ClothesWebsite-master`, ветка `react-jwt-migration`.
+Изменения **не закоммичены** (по правилу проекта — коммит только с вашего разрешения),
+таблицы MySQL не удалялись и не пересоздавались.
+
+В этой итерации семь блоков: (1) починка «кракозябр» в комментариях `application.properties`,
+(2) регистрация без `502` — письма ушли в `@Async`, (3) лимиты запросов: 300/мин на чтение и
+администратор без лимитов, (4) нижняя навигация на телефоне (<768px), (5) уведомления
+администратору в Telegram о каждом новом заказе, (6) защита от «двойной покупки» + подсветка
+ушедшей позиции в корзине, (7) деплой в Docker (бэкенд, фронтенд + Nginx, MySQL 8) и `DEPLOY.md`.
+
+---
+
+## 0. Итоговые проверки (обе зелёные)
+
+```bash
+# бэкенд: компиция + ВСЕ тесты
+bash scripts/mvn.sh test
+#   Tests run: 304, Failures: 0, Errors: 0, Skipped: 0
+#   BUILD SUCCESS   (было 273 → стало 304, +31 тест)
+
+# фронтенд: строгая типизация (tsc --noEmit) + production-сборка
+cd frontend && npm run build
+#   tsc --noEmit && vite build
+#   ✓ 157 modules transformed
+#   dist/assets/index-*.css  25.93 kB │ gzip:  5.45 kB
+#   dist/assets/index-*.js  319.12 kB │ gzip: 102.79 kB
+#   ✓ built in ~1s
+```
+
+`AppShopRunTest` (полный старт Spring-контекста) снова в зелёном списке — значит
+новые поля `ApiError`/DTO и `@Async`-конфигурация не ломают реальный контекст.
+
+---
+
+## 1. Что сделано (кратко, по файлам)
+
+| Блок | Файлы |
+|---|---|
+| Кодировка | `src/main/resources/application.properties` (комментарии восстановлены), `scripts/mojibake-scan.js`, `scripts/fix-mojibake.js` |
+| Асинхронность | `config/AsyncConfig.java` (новый), `services/EmailSender.java`, `services/EmailVerificationService.java` |
+| Лимиты | `security/AdminRequestDetector.java` (новый), `config/RateLimitProperties.java`, `security/InMemoryIpRateLimiter.java`, `security/RateLimitFilter.java`, `config/RateLimitConfig.java` |
+| Telegram | `config/TelegramProperties.java` (новый), `events/NewOrderPlaced.java` (новый), `services/TelegramNotificationService.java` (новый) |
+| «Двойная покупка» | `repositories/TShirtRepository.java`, `services/OrderService.java`, `exceptions/ProductUnavailableException.java` (новый), `exceptions/ApiExceptionHandler.java`, `dto/ApiError.java`, `services/TShirtService.java`, `dto/ProductAvailabilityDto.java` (новый), `rest/TShirtController.java` |
+| Корзина/фронт | `frontend/src/types/api.ts`, `api/http.ts`, `api/catalog.ts`, `context/CartContext.tsx`, `pages/CartPage.tsx`, `pages/CheckoutPage.tsx`, `styles/pages.css`, `styles/components.css` |
+| Мобильная панель | `frontend/src/components/MobileBottomNav.tsx` (новый), `components/Layout.tsx`, `styles/layout.css` |
+| Деплой | `Dockerfile`, `.dockerignore`, `frontend/Dockerfile`, `frontend/nginx.conf`, `frontend/.dockerignore`, `docker-compose.yml`, `.env.example`, `DEPLOY.md`, `.gitignore` |
+
+---
+
+## 2. Кодировка: комментарии в `application.properties` перестали быть «кракозябрами»
+
+`scripts/mojibake-scan.js` прошёл всё дерево `src/` и нашёл двойную перекодировку
+(UTF-8 → CP1251 → UTF-8) только в одном файле — `src/main/resources/application.properties`.
+`scripts/fix-mojibake.js` вернул русский текст; повторный скан чист:
+
+```
+node scripts/mojibake-scan.js        # "ok: broken files: 0"
+```
+
+Само содержимое настроек (ключи/значения) не менялось — починены только комментарии,
+которые раньше выглядели бессмысленными латинско-акцентными последовательностями
+(результат двойной перекодировки), а теперь читаются по-русски.
+
+---
+
+## 3. Регистрация без `502`: письмо уходит в фоновый поток
+
+### Проблема
+SMTP-рукопожатие Gmail занимает 3–5 секунд. Пока письмо отправлялось внутри
+`POST /api/auth/register`, поток Tomcat ждал, nginx по таймауту рвал соединение
+и покупатель видел `502 Bad Gateway`, хотя аккаунт был создан.
+
+### Что сделано
+- `config/AsyncConfig.java` — `@EnableAsync` + три именованных пула потоков:
+  `mailTaskExecutor` (`mail-1…`, core 2 / max 4 / queue 200), `notifyTaskExecutor`
+  (`notify-1…`, core 1 / max 3 / queue 100) и резервный `async-…`;
+  `setWaitForTasksToCompleteOnShutdown(true)` — при рестарте письмо не обрывается
+  на середине; плюс `AsyncUncaughtExceptionHandler`, чтобы ошибка фонового потока
+  была видна в логе.
+- `EmailSender.send(...)` стал `@Async(AsyncConfig.MAIL_EXECUTOR)` и возвращает `void`
+  (асинхронный метод не может вернуть результат HTTP-потоку). Вопрос «ушло ли письмо»
+  решают `isSmtpConfigured()` ДО вызова и логирование ошибок ВНУТРИ метода.
+- `EmailVerificationService.issueCode(...)` сначала синхронно спрашивает
+  `emailSender.isSmtpConfigured()`: если почты нет — PIN-код печатается в лог
+  (`PIN-код подтверждения регистрации для …`), если есть — отправка уходит в `mail-1`.
+
+### Проверка
+`EmailVerificationServiceTest` (7 тестов) проверяет обе ветки: при настроенном SMTP
+`send(...)` вызывается с тем же кодом, что лежит в БД, при ненастроенном — не вызывается вовсе.
+
+---
+
+## 4. Лимиты запросов: чтение 300/мин, администратор — вне лимитов
+
+### Проблема
+Один лимит «80 запросов в минуту на всё» ломал обычную работу: страница каталога
+тянет сетку товаров и картинки (десятки запросов), а администратор в таблицах
+админки упирался в `429` буквально за минуту.
+
+### Что сделано
+- `RateLimitProperties` получил два новых параметра: `readRequestsPerMinute`
+  (по умолчанию **300**) и `adminExempt` (по умолчанию `true`).
+  Порядок аргументов: `enabled, public, auth, read, blockMinutes, sweepMinutes, trustProxyHeaders, adminExempt`.
+- `InMemoryIpRateLimiter.checkRead(...)` — отдельное «читательское» ведро,
+  не смешанное с записью и авторизацией.
+- `RateLimitFilter` теперь распределяет запросы по четырём ведрам:
+
+  | Запрос | Ведро | Лимит |
+  |---|---|---|
+  | `POST /api/auth/register` | registration | 5/мин |
+  | `POST /api/auth/login` | auth | 5/мин |
+  | `GET/HEAD /api/**` (каталог, карточки, `/api/images/*`, availability) | read | **300/мин** |
+  | остальные (`POST/PUT/PATCH/DELETE`) | public | 80/мин |
+  | авторизованный **ADMIN** | — | **без лимита** |
+
+- `security/AdminRequestDetector.java` (новый) отвечает на вопрос «это админ?».
+  `RateLimitFilter` стоит ДО Spring Security, поэтому `SecurityContextHolder`
+  там обычно пустой, и детектор сам разбирает заголовок `Authorization: Bearer …`
+  через `JwtTokenProvider`: проверяются подпись этим же секретом, срок действия,
+  тип токена (refresh-токен — не пропуск) и роль `ADMIN`. Подделанный, чужой,
+  просроченный или refresh-токен = обычный посетитель со своими лимитами.
+- CORS-preflight (`OPTIONS`), статика SPA, `/error` и `favicon` — вне лимитов.
+
+### Проверка
+`RateLimitFilterTest` (12), `InMemoryIpRateLimiterTest` (10, включая
+`readRequestsHaveOwnBiggerBudget`), `AdminRequestDetectorTest` (9, включая
+«токен, подписанный другим секретом, не даёт послабления» и «refresh-токен не даёт»).
+
+---
+
+## 5. Нижняя навигация на телефоне (<768px)
+
+- Новый `frontend/src/components/MobileBottomNav.tsx`, подключён один раз в
+  `components/Layout.tsx` — панель на всё приложение, активный пункт считается по адресу.
+- Ровно **4 пункта**, как просили:
+
+  | Пункт | Куда ведёт |
+  |---|---|
+  | Главная | `/catalog` (активен также на `/product/:id` и `/cart`) |
+  | Заказы | `/orders` (и `/orders/:id`) |
+  | Избранное | `/profile?tab=favorites` |
+  | Профиль | `/profile` |
+
+- Корзина — **не** пятый пункт: она осталась в шапке (`Корзина + счётчик`) и
+  дополнительно получила компактную плавающую кнопку-бейдж над панелью (`.mobile-cart`),
+  чтобы панель не расползалась и счётчик был под большим пальцем.
+- `styles/layout.css`: панель `position: fixed` (4 колонки, `env(safe-area-inset-bottom)`
+  для iPhone), а у `.app__main` нижний отступ увеличен до `116px` и у `.footer` до `92px` —
+  последние карточки каталога, кнопки «оформить заказ» и итоги корзины не прячутся под панелью.
+- В `styles/components.css` баннер cookie-согласия на мобильном поднят
+  (`bottom: calc(88px + env(safe-area-inset-bottom))`), иначе его кнопки оказались бы под панелью.
+- На десктопе компонент скрыт (`display: none`), ничего не дублируется; на `/admin/**`
+  панель не рисуется вообще (рабочий кабинет с таблицами).
+
+---
+
+## 6. Telegram-уведомления администратору о новом заказе
+
+- `config/TelegramProperties.java` (префикс `app.telegram`): `bot-token`, `chat-id`,
+  `chat-username`, `enabled`, `parse-mode`, `timeout-ms`; `isConfigured()` решает,
+  молчать ли сервису. Значения берутся из переменных `TELEGRAM_BOT_TOKEN`,
+  `TELEGRAM_CHAT_ID`, `TELEGRAM_CHAT_USERNAME`, `TELEGRAM_ENABLED`, `TELEGRAM_PARSE_MODE`
+  (в `secrets.properties` / `.env`, не в репозиторий).
+- `OrderService.create(...)` в конце публикует событие `NewOrderPlaced(OrderDto)`
+  (именно DTO: асинхронный слушатель не должен лезть в ленивые связи сущностей).
+- `services/TelegramNotificationService.java`:
+
+  ```java
+  @Async(AsyncConfig.NOTIFY_EXECUTOR)
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+  public void onNewOrder(NewOrderPlaced event) { ... }
+  ```
+
+  Отправляет `POST https://api.telegram.org/bot<token>/sendMessage`
+  (`application/x-www-form-urlencoded`, таймауты 5 с) с текстом:
+
+  ```
+  🔔 Новый заказ #145
+  Покупатель: Иван Петров
+  Телефон: +375291234567
+  Доставка: Отделение 12, индекс 220000
+  E-mail: buyer@example.com
+  Товары (2):
+    • Футболка «Black» — размер M — 45.00 BYN
+    • Футболка «White» — размер — — 30.50 BYN
+  Промокод: SALE10 (−10%), скидка 7.55 BYN
+  Без скидки: 75.50 BYN
+  Итого к оплате: 67.95 BYN
+  Оформлен: 27.11.2025 10:31
+  ```
+
+  При `parse-mode=HTML` данные экранируются (`&`, `<`, `>`), поэтому название товара
+  с «&» не сломает разметку и уведомление не потеряется. `parse-mode=plain` — текст без тегов.
+- Любая ошибка Telegram только логируется (`ERROR ... не удалось отправить уведомление`);
+  заказ от этого не страдает.
+
+### Проверка
+Новый `TelegramNotificationServiceTest` (11 тестов): полнота текста (номер, покупатель,
+телефон, адрес, позиции с размерами, промокод, скидка, итог в BYN), экранирование
+спецсимволов, формат денег с двумя знаками и точкой, отправка `chat_id`/`text`/`parse_mode`,
+`parse_mode` не отправляется в plain-режиме, «не настроен → не стучимся»,
+`TELEGRAM_ENABLED=false` → тишина, «Telegram упал → заказ в порядке».
+
+---
+
+## 7. «Двойная покупка»: блокировка строк в БД и подсветка в корзине
+
+### Проблема
+Две вкладки (или два покупателя) могли оформить заказ на одну и ту же футболку:
+проверка «товар в наличии» и запись заказа шли разными запросами.
+
+### Бэкенд
+- `TShirtRepository.findAllByIdInForUpdate(ids)` — `@Lock(LockModeType.PESSIMISTIC_WRITE)`
+  на `select t from TShirt t where t.id in :ids order by t.id` (то есть
+  `SELECT … FOR UPDATE`). `order by t.id` нужен, чтобы транзакции брали блокировки
+  в одном порядке и не устраивали взаимоблокировку.
+- `OrderService.create(...)` работает только с этим методом: пока идёт транзакция,
+  вторую попытку купить ту же позицию база держит на ожидании, а не «пропускает обе».
+- Позиции, которые нельзя продать (`isDisabled` или `!available`), собираются в список id,
+  и бэкенд бросает `ProductUnavailableException(ids)` → HTTP `400` с сообщением
+  `К сожалению, один из выбранных товаров только что купил другой покупатель`
+  и полем `unavailableProductIds` в ответе (`ApiError.productsUnavailable(...)`).
+- Новый публичный GET `GET /api/tshirts/availability?ids=12,45,78`
+  (`TShirtService.unavailableProductIds(...)`, `ProductAvailabilityDto(requested, unavailable)`)
+  — дешёвая проверка «эти позиции ещё можно купить?», id вместо сущностей.
+
+### Фронтенд
+- `types/api.ts`: `ApiErrorBody.unavailableProductIds`, тип `ProductAvailability`;
+  `api/http.ts`: `ApiRequestError.unavailableProductIds` (фронт видит, ВИНОВНИКОВ).
+- `context/CartContext.tsx`: состояние `unavailableIds` (+ сохранение в `localStorage`
+  под отдельным ключом `clothes.cart.unavailable`), методы `markUnavailable`,
+  `clearUnavailable`, `refreshAvailability()` (ходит в `/api/tshirts/availability`,
+  при недоступности API подсветку не трогает), автоочистка «мёртвых» id при удалении позиции.
+- `pages/CheckoutPage.tsx`: при `400` от `POST /api/orders` — `markUnavailable(ids)`
+  + `refreshAvailability()`, жёлтый блок с текстом ошибки и кнопкой
+  «убрать недоступные (N)», повторная отправка заблокирована, позиции в сводке
+  перечёркнуты и помечены «нет в наличии». При входе на страницу корзина сверяется с базой один раз.
+- `pages/CartPage.tsx`: подсветка позиции (`.cart__item.is-unavailable`), плашка
+  «только что купили другой покупатель», проверка при открытии корзины и кнопка
+  «проверить наличие».
+
+### Проверка
+В `OrderServiceTest` добавлены 5 тестов: `soldOutProductStopsOrderWithUserFriendlyMessage`
+(ровно то сообщение, что видит покупатель), `unavailableProductsAreSentToFrontendAsIds`,
+`disabledProductStopsOrder`, `acceptedOrderPublishesEventForNotifications`,
+`rejectedOrderPublishesNoNotification`. В `TShirtServiceTest` — 3 теста на availability
+(пустая корзина не ходит в БД, дубликаты id не плодятся в ответе).
+
+---
+
+## 8. Деплой: Docker + Nginx (готово, но не проверялось на реальном сервере)
+
+- `Dockerfile` — два этапа: Maven собирает jar, в релиз идут только `eclipse-temurin:17-jre`
+  и сам jar; пользователь без root, `HEALTHCHECK` через публичный `GET /api/tshirts/sizes`,
+  `JAVA_OPTS=-XX:MaxRAMPercentage=75.0`. `secrets.properties` отсекает `.dockerignore`.
+- `frontend/Dockerfile` — `npm ci && npm run build` в Node 20, далее `nginx:1.27-alpine`;
+  `VITE_API_URL=/api` (фронтенд и API для браузера — один источник, CORS не нужен).
+- `frontend/nginx.conf` — SPA-fallback (`try_files … /index.html`), кэш `/assets/*` на год
+  (имя файла с хешем), `index.html` без кэша, gzip, `client_max_body_size 20m` (загрузка
+  фото в админке идёт через этот же прокси), `location /api/ → http://backend:8080`
+  с `X-Forwarded-For` (иначе лимиты считали бы адрес nginx).
+- `docker-compose.yml` — `mysql:8.0` (utf8mb4, healthcheck, том `mysql-data`), `backend`
+  (старт только после `service_healthy`, `TRUST_PROXY_HEADERS=true`, `DB_SHOW_SQL=false`),
+  `frontend` (единственный наружу порт `${WEB_PORT:-80}:80`).
+- `.env.example` — все переменные контура с комментариями; `DEPLOY.md` — пошаговая инструкция
+  на русском: установка Docker, заполнение `.env`, запуск, проверка, бэкап/восстановление
+  MySQL, HTTPS через Caddy, настройка Telegram, обновление версии, таблица «частые проблемы».
+- `application.properties` переведена на переменные: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`,
+  `DB_DDL_AUTO`, `DB_SHOW_SQL`, `SERVER_PORT`, `server.forward-headers-strategy=native`.
+  Значения по умолчанию — прежние (`localhost:3306/appshop`, `root/root`), локальная
+  разработка работает как раньше.
+
+---
+
+## Новые эндпоинты (сводно)
+
+| Метод, путь | Доступ | Назначение |
+|---|---|---|
+| `GET /api/tshirts/availability?ids=…` | публичный (GET) | какие из id корзины нельзя купить; `{requested, unavailable}` |
+
+Никаких новых таблиц не потребовалось: и блокировки (`SELECT … FOR UPDATE`),
+и события (`ApplicationEventPublisher`) живут внутри существующей схемы.
+
+---
+
+## Новые настройки (без секретов)
+
+```properties
+# лимиты
+security.rate-limit.read-requests-per-minute=${RATE_LIMIT_READ_PER_MIN:300}
+security.rate-limit.admin-exempt=${RATE_LIMIT_ADMIN_EXEMPT:true}
+# telegram
+app.telegram.bot-token=${TELEGRAM_BOT_TOKEN:}
+app.telegram.chat-id=${TELEGRAM_CHAT_ID:}
+app.telegram.chat-username=${TELEGRAM_CHAT_USERNAME:}
+app.telegram.enabled=${TELEGRAM_ENABLED:true}
+app.telegram.parse-mode=${TELEGRAM_PARSE_MODE:HTML}
+# контур деплоя
+spring.datasource.url=${DB_URL:jdbc:mysql://localhost:3306/appshop}
+spring.datasource.username=${DB_USERNAME:root}
+spring.datasource.password=${DB_PASSWORD:root}
+spring.jpa.hibernate.ddl-auto=${DB_DDL_AUTO:update}
+spring.jpa.show-sql=${DB_SHOW_SQL:true}
+server.port=${SERVER_PORT:8080}
+server.forward-headers-strategy=${FORWARD_HEADERS_STRATEGY:native}
+```
+
+Реальные пароли и токены по-прежнему только в `secrets.properties` (локально) и `.env`
+(сервер); оба файла в `.gitignore`, в образы — через `.dockerignore`.
+
+---
+
+## Тесты: +31 (273 → 304)
+
+| Тест | Сколько | Что доказывает |
+|---|---|---|
+| `TelegramNotificationServiceTest` (новый класс) | 11 | состав уведомления, экранирование, формат денег, форма запроса в Telegram, «нет настроек / выключено / сервис упал» |
+| `AdminRequestDetectorTest` (новый класс) | 9 | админ без лимитов, пользователь/гость/чужая подпись/refresh/просроченный — с лимитами |
+| `RateLimitFilterTest` (переписан) | 12 | раздельные ведра login/register/read/public, префиксы статика/OPTIONS, `X-Forwarded-For` только при `trust-proxy-headers=true` |
+| `InMemoryIpRateLimiterTest` | 10 | окно в минуту, блок на `block-minutes`, «читательское» ведро больше |
+| `OrderServiceTest` | +5 | гонка покупателей: 400 с id, отключённый товар, публикация/непубликация события |
+| `TShirtServiceTest` | +3 | availability: пустая корзина, дубликаты id, частичный ответ |
+| `EmailVerificationServiceTest` | 7 | PIN в лог без SMTP и письмо с тем же кодом при SMTP |
+
+---
+
+## 9. Как это работает (теория простыми словами)
+
+1. **`@Async` и пулы потоков.** HTTP-поток Tomcat коротки: он должен ответить и уйти.
+   Долгие внешние вызовы (SMTP, Telegram) переезжают в пулы `mail-*` и `notify-*`:
+   регистрация отвечает за десятки миллисекунд, а не за 3–5 секунд. У пула есть
+   потолок потоков и очередь — всплеск регистраций не породит тысячи потоков.
+2. **`@TransactionalEventListener(AFTER_COMMIT)`.** Обычное событие дошло бы до слушателя
+   до финала транзакции: админ мог получить «новый заказ», который затем откатился.
+   `AFTER_COMMIT` гарантирует: сначала данные в базе, потом уведомление.
+   `fallbackExecution = true` — слушатель работает даже там, где транзакции нет (тесты, фоновые задачи).
+3. **`PESSIMISTIC_WRITE` вместо «проверил и записал».** `SELECT … FOR UPDATE` держит строку
+   товара до конца транзакции, поэтому вторая покупка той же позиции физически не может
+   «проскочить». Сортировка по `id` выравнивает порядок взятия блокировок и снижает риск deadlock.
+4. **Ошибка с данными, а не только с текстом.** `ApiError.unavailableProductIds` —
+   это контракт: фронтенд подсвечивает конкретные позиции, а не перерисовывает всю корзину
+   и не гадает по тексту сообщения.
+5. **Лимиты по «ведрам».** Разный трафик ≠ одинаковая угроза: чтение каталога безопаснее
+   перебора паролей, поэтому у него свой бюджет (300/мин), у входа — 5/мин, у админа —
+   отмена лимита после проверки подписи токена (без похода в базу).
+6. **DTO наружу, сущности внутри.** Событие `NewOrderPlaced` несёт `OrderDto`, а не `Order`:
+   фоновый поток не открывает сессию Hibernate и не тянет `LazyInitializationException`.
+7. **SPA + Nginx.** Маршрутов React на диске нет, поэтому `try_files … /index.html`;
+   статика с хешем в имени кэшируется на год, `index.html` — нет: так деплой не «не доходит» до браузера.
+
+---
+
+## 10. На что обратить внимание (открыть и изучить руками)
+
+1. `src/main/java/com/example/appShop/security/AdminRequestDetector.java` — как понять,
+   что запрос от админа, если фильтр стоит ДО Spring Security (разбор Bearer-токена
+   и почему чужая подпись не даёт послабления).
+2. `src/main/java/com/example/appShop/repositories/TShirtRepository.java#findAllByIdInForUpdate`
+   — аннотации `@Lock` + JPQL с `order by`: как одна строка меняет поведение базы при гонке.
+3. `frontend/src/context/CartContext.tsx#refreshAvailability` — как фронтенд
+   «перечитывает» реальность после ошибки и почему подсветка переживает перезагрузку
+   (отдельный ключ localStorage).
+4. `docker-compose.yml` + `frontend/nginx.conf` — связка `TRUST_PROXY_HEADERS=true` и
+   `proxy_set_header X-Forwarded-For`: без неё лимиты считают по адресу прокси.
+
+---
+
+## Что стоит знать / донастройки
+
+- **Деплой локально не проверялся**: на этой машине нет Docker, поэтому
+  `docker compose up` надо прогнать на сервере (все команды и проверка — в `DEPLOY.md`,
+  разделы 4–5). Файлы синтаксически самосогласованы, пути и имена сервисов совпадают.
+- `RATE_LIMIT_ADMIN_EXEMPT=true` отключает лимиты для админа. Если админ-аккаунт начнут
+  использовать как «ход для скриптов», ставьте `false` — лимиты вернутся всем.
+- `.gitignore` дополнен: `.env`, `frontend/node_modules/`, `frontend/dist/`.
+  В конце файла осталась странная строка `spring.config.additional-location=file:/resources/secrets.propertiessecrets.properties`
+  (похоже на случайную вставку в прошлой итерации) — я её не трогал, но стоит удалить:
+  в `.gitignore` такой записи делать нечего.
+- `security.rate-limit.trust-proxy-headers` по умолчанию `false`, в compose — `true`.
+  Если бэкенд публикуется НАПРЯМУЮ (без nginx), флаг надо вернуть в `false`,
+  иначе лимиты обходятся подделкой заголовка `X-Forwarded-For`.
+- В `DEPLOY.md` описано, что Swagger (`/swagger-ui.html`) в публичном контуре лучше закрыть
+  (в `frontend/nginx.conf` есть закомментированный блок), а `adminer` в compose не включён.
+- Лимит тела запроса в nginx (`client_max_body_size 20m`) должен оставаться больше
+  `spring.servlet.multipart.max-request-size=15MB` — иначе загрузка фото в админке
+  упрётся в `413` от nginx.

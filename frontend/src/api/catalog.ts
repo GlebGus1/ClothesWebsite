@@ -1,6 +1,6 @@
 import {getJson} from './http';
 import {visitorHeaders} from './tracking';
-import type {CatalogQuery, PageResponse, TShirtDetailsDto, TShirtDto} from '../types/api';
+import type {CatalogQuery, PageResponse, ProductAvailability, TShirtDetailsDto, TShirtDto} from '../types/api';
 
 /**
  * Публичный каталог: то, что может делать гость без токена.
@@ -15,6 +15,15 @@ export const listTShirts = (query: CatalogQuery): Promise<PageResponse<TShirtDto
   getJson<PageResponse<TShirtDto>>('/tshirts', {...query});
 
 export const listSizes = (): Promise<string[]> => getJson<string[]>('/tshirts/sizes');
+
+/**
+ * «Эти футболки ещё можно купить?» — дешёвый GET только со списком id.
+ *
+ * Нужен после ошибки оформления заказа «товар только что купил другой покупатель»:
+ * фронтенд сверяет корзину с базой и подсвечивает ушедшие позиции, не перезагружая страницу.
+ */
+export const checkAvailability = (ids: number[]): Promise<ProductAvailability> =>
+  getJson<ProductAvailability>('/tshirts/availability', {ids: ids.join(',')});
 
 /**
  * Карточка товара.
